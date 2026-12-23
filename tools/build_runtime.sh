@@ -44,8 +44,7 @@ patch -s -d sr-src -p1 < "$HERE/tools/sr-x87-flags.patch"
 for f in sr-src/llasm_*.c; do
     clang $CFLAGS -w -c "$f" -o "obj/sr_$(basename "$f" .c).o"
 done
-# The x87 helpers again as bitcode, for recompile_module.sh with SR_INLINE=1 (inlined
-# into each module; measured slower, so not the default).
+# The x87 helpers again as bitcode, for recompile_module.sh to inline into each module.
 python3 -I "$HERE/tools/sr_inline_prep.py" sr-src/llasm_float.c sr-src/llasm_float_inline.c
 "$LLVM/clang" $CFLAGS -w -isysroot "$(xcrun --show-sdk-path)" -I"$SUPPORT" -emit-llvm -c sr-src/llasm_float_inline.c -o sr_inline.bc
 

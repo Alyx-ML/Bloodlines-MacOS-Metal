@@ -64,9 +64,26 @@ echo "PROGRESS 40 imports $NAME"
 python3 -I "$HERE/tools/gen_extern.py" . "$NAME.llasm" "$NAME" "$NAME.pe"
 
 echo "PROGRESS 50 llasm $NAME"
-"$HERE/build/tools/llasm" -m64 -ptrofs -O -I . -I "$HERE/third_party/SR/SR/llasm-support" \
-    -I "$HERE/runtime/llasm" "$NAME.llasm" -o "$NAME.ll" 2>&1 | grep -v '^Replacing datasegment' || true
+if ! "$HERE/build/tools/llasm" -m64 -ptrofs -O -I . -I "$HERE/third_party/SR/SR/llasm-support" \
+    -I "$HERE/runtime/llasm" "$NAME.llasm" -o "$NAME.ll" > llasm.log 2>&1; then
+    grep -v '^Replacing datasegment' llasm.log | tail -20
+    echo "error: llasm failed on $NAME.llasm" >&2
+    rm -f "$NAME.ll"
+    exit 1
+fi
+grep -v '^Replacing datasegment' llasm.log || true
 test -s "$NAME.ll"
+fi
+
+# CODEGEN_ONLY reuses the translation, hooks included: an edited hook (modules/<name>/*.sci)
+# needs the whole pipeline, or the module keeps the old hook beside the runtime's new code.
+if [ -n "$CODEGEN_ONLY" ] && [ -d "$HERE/modules/$NAME" ]; then
+    for f in "$HERE/modules/$NAME"/*.sci; do
+        if [ -e "$f" ] && [ "$f" -nt "$NAME.ll" ]; then
+            echo "error: $f changed after $NAME was translated; rebuild $NAME without CODEGEN_ONLY" >&2
+            exit 1
+        fi
+    done
 fi
 
 echo "PROGRESS 70 opt+llc $NAME"
@@ -78,18 +95,23 @@ python3 -I "$HERE/tools/table_init_pointers.py" "$NAME.ll"
 # traces name the original code; private symbols leave the object entirely.
 sed 's/^define private fastcc void @loc_/define internal fastcc void @loc_/' "$NAME.ll" > "$NAME.ll.tmp" &&
     mv "$NAME.ll.tmp" "$NAME.ll"
-"$LLVM/llvm-split" -j "$JOBS" -o "$NAME.part" "$NAME.ll"
-# SR_INLINE=1 links in the x87 helpers (build_runtime.sh) as internal copies for opt to
-# inline. Off by default, and in fact opt never inlines them: the helpers are compiled for
-# apple-m1 and the translated procs carry no target, so the inliner refuses ("conflicting
-# target features"). Matching the targets did inline them (2026-10-26), with no measurable
-# gain on the Santa Monica hub: see PORTING_LOG.
-INLINE="$HERE/build/runtime/sr_inline.bc"
-[ -z "$SR_INLINE" ] || test -s "$INLINE"
-export LLVM ARM64_DL INLINE SR_INLINE
-ls "$NAME".part* | xargs -P "$JOBS" -I{} sh -c 'if [ -z "$SR_INLINE" ]; then cp "$1" "$1.linked.bc"; else
-    "$LLVM/llvm-link" --only-needed --internalize "$1" "$INLINE" -o "$1.linked.bc"; fi &&
-    "$LLVM/opt" -O2 -mtriple=arm64-apple-macos26 --data-layout="$ARM64_DL" "$1.linked.bc" -o "$1.bc" &&
+# Each routine's procs joined into one (tools/sr_merge_pass.cpp), then in each part SR's
+# x87 helpers linked in as internal copies (build_runtime.sh's sr_inline.bc) and inlined,
+# with alias information that guest memory and the CPU state never overlap
+# (tools/sr_alias_pass.cpp). Together they let opt keep the guest's registers and the x87
+# stack in host registers through a routine. The plugins are built by build_tools.sh.
+for f in "$HERE/build/tools/sr_merge.dylib" "$HERE/build/tools/sr_alias.dylib" "$HERE/build/runtime/sr_inline.bc"; do
+    test -s "$f" || { echo "error: no $f (run tools/build_tools.sh and tools/build_runtime.sh)" >&2; exit 1; }
+done
+"$LLVM/opt" -load-pass-plugin="$HERE/build/tools/sr_merge.dylib" -passes='bl-merge-procs,globaldce' \
+    "$NAME.ll" -o "$NAME.merged.bc"
+"$LLVM/llvm-split" -j "$JOBS" -o "$NAME.part" "$NAME.merged.bc"
+rm -f "$NAME.merged.bc"
+export LLVM ARM64_DL HERE
+ls "$NAME".part* | xargs -P "$JOBS" -I{} sh -c '
+    "$LLVM/llvm-link" --suppress-warnings --only-needed --internalize "$1" "$HERE/build/runtime/sr_inline.bc" -o "$1.linked.bc" &&
+    "$LLVM/opt" -load-pass-plugin="$HERE/build/tools/sr_alias.dylib" -passes="bl-guest-alias,default<O2>" \
+        -mtriple=arm64-apple-macos26 --data-layout="$ARM64_DL" "$1.linked.bc" -o "$1.bc" &&
     "$LLVM/llc" -O2 -mtriple=arm64-apple-macos26 -filetype=obj "$1.bc" -o "$1.o"' sh {}
 ld -r -arch arm64 -o "$NAME.o" "$NAME".part*.o
 rm -f "$NAME".part*

@@ -3,8 +3,14 @@
 #import <Carbon/Carbon.h>  // kVK_* key codes
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <netinet/in.h>
 #include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "bl_cocoa.h"
 #include "bl_input.h"
@@ -16,6 +22,7 @@ void bl_window_set_cursor(uint32_t h, int32_t x, int32_t y);
 void bl_window_move_cursor(int32_t dx, int32_t dy);
 void bl_window_get_cursor(uint32_t h, int32_t *x, int32_t *y);
 int bl_window_cursor_hidden(void);
+int bl_metal_keep_world(void);  // metal_render.m
 
 enum {
     WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_CHAR = 0x102, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105,
@@ -57,6 +64,10 @@ static const struct { uint16_t mac; uint8_t dik, vk; } keymap[] = {
     {kVK_UpArrow, 0xC8, 0x26}, {kVK_PageUp, 0xC9, 0x21}, {kVK_LeftArrow, 0xCB, 0x25}, {kVK_RightArrow, 0xCD, 0x27},
     {kVK_End, 0xCF, 0x23}, {kVK_DownArrow, 0xD0, 0x28}, {kVK_PageDown, 0xD1, 0x22}, {kVK_Help, 0xD2, 0x2D},
     {kVK_ForwardDelete, 0xD3, 0x2E}, {kVK_Command, 0xDB, 0x5B}, {kVK_RightCommand, 0xDC, 0x5C},
+    // The ISO keyboards' top-left key (UK, European), where the PC's ` key is.
+    {kVK_ISO_Section, 0x29, 0xC0},
+    // Keypad Clear stands where the PC's Num Lock is; keypad = is the PC's (DIK_NUMPADEQUALS).
+    {kVK_ANSI_KeypadClear, 0x45, 0x90}, {kVK_ANSI_KeypadEquals, 0x8D, 0x92},
 };
 
 // bl_gamecontroller.m
@@ -66,6 +77,7 @@ int bl_gc_raw_mouse(void);
 void bl_gc_release(void);
 
 static NSWindow *window;
+static NSView *view;              // shows the picture: all of the window but, without a frame, a camera's strip
 static CAMetalLayer *metal_layer;
 static uint32_t game_hwnd, client_w = 1024, client_h = 768;
 static int captured, mouse_buttons;
@@ -92,13 +104,28 @@ static double became_key_at;      // when the window last became key (system upt
 - (BOOL)canBecomeMainWindow { return YES; }
 @end
 
-@interface BLWindowDelegate : NSObject <NSWindowDelegate>
+@interface BLWindowDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
 @end
 
 static void release_all(void);
+static void layout_view(void);
 static void display_mode_after_full_screen(void);
 static void display_mode_full_screen_entered(void);
 void bl_display_mode_note(int mode);
+
+// While the game is the window in use the screen does not dim or lock: a long scene or a
+// controller sends macOS no input of its own.
+static void stay_awake(int on)
+{
+    static id<NSObject> activity;
+    if (on == (activity != nil)) return;
+    if (activity) [NSProcessInfo.processInfo endActivity:activity];
+    activity = on ? [NSProcessInfo.processInfo
+                        beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep |
+                                                 NSActivityIdleDisplaySleepDisabled
+                                          reason:@"The game is being played"]
+                  : nil;
+}
 
 @implementation BLWindowDelegate
 - (void)windowDidEnterFullScreen:(NSNotification *)n
@@ -117,10 +144,22 @@ void bl_display_mode_note(int mode);
     bl_u32_PostMessageA_c(game_hwnd, WM_CLOSE, 0, 0);
     return NO;  // the game destroys its window itself
 }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app  // Cmd+Q
+{
+    (void)app;
+    bl_u32_PostMessageA_c(game_hwnd, WM_CLOSE, 0, 0);
+    return NSTerminateCancel;  // as the close button: the game saves its settings and ends
+}
+- (void)windowDidChangeScreen:(NSNotification *)n
+{
+    (void)n;
+    layout_view();
+}
 - (void)windowDidBecomeKey:(NSNotification *)n
 {
     (void)n;
     became_key_at = NSProcessInfo.processInfo.systemUptime;
+    stay_awake(1);
     bl_u32_PostMessageA_c(game_hwnd, WM_ACTIVATEAPP, 1, 0);
     bl_u32_PostMessageA_c(game_hwnd, WM_ACTIVATE, 1, 0);
     bl_u32_PostMessageA_c(game_hwnd, WM_SETFOCUS, 0, 0);
@@ -128,6 +167,8 @@ void bl_display_mode_note(int mode);
 - (void)windowDidResignKey:(NSNotification *)n
 {
     (void)n;
+    stay_awake(0);
+    bl_metal_keep_world();
     bl_cocoa_capture_mouse(0);
     release_all();
     bl_u32_PostMessageA_c(game_hwnd, WM_KILLFOCUS, 0, 0);
@@ -137,6 +178,25 @@ void bl_display_mode_note(int mode);
 @end
 
 static BLWindowDelegate *delegate;
+
+// The menu bar: what every Mac app answers to (Cmd+Q, Cmd+H, Option+Cmd+H, Cmd+M).
+static void make_menus(NSString *name)
+{
+    NSMenu *bar = [NSMenu new], *app = [NSMenu new], *win = [[NSMenu alloc] initWithTitle:@"Window"];
+    [app addItemWithTitle:[@"Hide " stringByAppendingString:name] action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"]
+        .keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    [app addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
+    [app addItem:[NSMenuItem separatorItem]];
+    [app addItemWithTitle:[@"Quit " stringByAppendingString:name] action:@selector(terminate:) keyEquivalent:@"q"];
+    [win addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    for (NSMenu *m in @[app, win]) {
+        NSMenuItem *item = [NSMenuItem new];
+        item.submenu = m;
+        [bar addItem:item];
+    }
+    NSApp.mainMenu = bar;
+}
 
 // Window content size for a game resolution: as big as the screen allows at its shape,
 // whatever the resolution, so a lower one is not a smaller window (with smaller menus).
@@ -156,6 +216,9 @@ CAMetalLayer *bl_cocoa_open_window(uint32_t width, uint32_t height, const char *
     game_hwnd = hwnd, client_w = width, client_h = height;
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    delegate = [BLWindowDelegate new];
+    NSApp.delegate = delegate;
+    make_menus([NSString stringWithUTF8String:title]);
     [NSApp finishLaunching];
     metal_layer = [CAMetalLayer layer];
     metal_layer.opaque = YES;
@@ -170,13 +233,15 @@ CAMetalLayer *bl_cocoa_open_window(uint32_t width, uint32_t height, const char *
                                            backing:NSBackingStoreBuffered
                                              defer:NO];
     window.title = [NSString stringWithUTF8String:title];
-    BLView *view = [[BLView alloc] initWithFrame:frame];
+    window.backgroundColor = NSColor.blackColor;  // the strip beside a camera (layout_view)
+    window.contentView = [[NSView alloc] initWithFrame:frame];
+    view = [[BLView alloc] initWithFrame:frame];
     view.wantsLayer = YES;
+    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     // AppKit sets the backing layer's contentsGravity from this (its default stretches
     // the picture to the view, which squashed it in full screen on a 16:10 screen).
     view.layerContentsPlacement = NSViewLayerContentsPlacementScaleProportionallyToFit;
-    window.contentView = view;
-    delegate = [BLWindowDelegate new];
+    [window.contentView addSubview:view];
     window.delegate = delegate;
     window.acceptsMouseMovedEvents = YES;
     window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
@@ -201,8 +266,8 @@ void bl_cocoa_set_content_size(uint32_t width, uint32_t height)
         [window setContentSize:fit_size(width, height)];
         [window center];
     }
+    layout_view();
 }
-
 
 // The highest refresh rate of the screen the window is on (120 on ProMotion), 0 without
 // a window.
@@ -237,6 +302,18 @@ static const NSWindowStyleMask framed = NSWindowStyleMaskTitled | NSWindowStyleM
                                         NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
 static int borderless(void) { return window && !(window.styleMask & NSWindowStyleMaskTitled); }
 
+// The whole window shows the picture, except without a frame on a screen with a camera in
+// its top edge: a picture tall enough to reach the camera goes below it.
+static void layout_view(void)
+{
+    if (!window || !client_w || !client_h) return;
+    NSRect r = window.contentView.bounds;
+    CGFloat camera = borderless() ? window.screen.safeAreaInsets.top : 0;
+    double k = fmin(r.size.width / client_w, r.size.height / client_h);
+    if ((r.size.height - client_h * k) / 2 < camera) r.size.height -= camera;
+    view.frame = r;
+}
+
 static void set_framed(int on)
 {
     if (on == !borderless()) return;
@@ -250,6 +327,7 @@ static void set_framed(int on)
     } else {
         [window setFrame:window.screen.frame display:YES];
     }
+    layout_view();
     [window makeKeyAndOrderFront:nil];
 }
 
@@ -288,7 +366,7 @@ static void display_mode_after_full_screen(void)
 // Where the game image sits in the view: scaled to fit, centred (contentsGravity).
 static NSRect image_rect(void)
 {
-    NSSize v = window.contentView.bounds.size;
+    NSSize v = view.bounds.size;
     double k = fmin(v.width / client_w, v.height / client_h), w = client_w * k, h = client_h * k;
     return NSMakeRect((v.width - w) / 2, (v.height - h) / 2, w, h);
 }
@@ -298,7 +376,7 @@ static NSRect image_rect(void)
 int bl_cocoa_image_pixels(uint32_t *width, uint32_t *height)
 {
     if (!window || !client_w || !client_h) return 0;
-    NSRect r = [window.contentView convertRectToBacking:image_rect()];
+    NSRect r = [view convertRectToBacking:image_rect()];
     *width = (uint32_t)lround(r.size.width), *height = (uint32_t)lround(r.size.height);
     return *width && *height;
 }
@@ -310,7 +388,7 @@ void bl_cocoa_capture_mouse(int on)
     if (bl_input_trace()) fprintf(stderr, "[input] mouse %s\n", on ? "captured" : "released");
     if (on) {
         // Park the real pointer in the middle of the window so clicks land on it.
-        NSRect r = [window convertRectToScreen:window.contentView.frame];
+        NSRect r = [window convertRectToScreen:[view convertRect:view.bounds toView:nil]];
         CGFloat top = NSMaxY(NSScreen.screens[0].frame);
         CGWarpMouseCursorPosition(CGPointMake(NSMidX(r), top - NSMidY(r)));
         [NSCursor hide];
@@ -336,7 +414,7 @@ static int find_key(uint16_t mac)
     return -1;
 }
 
-static void key(uint16_t mac, int down, int repeat, NSString *chars)
+static void key_now(uint16_t mac, int down, int repeat, NSString *chars)
 {
     int i = find_key(mac);
     if (i < 0) {
@@ -359,16 +437,65 @@ static void key(uint16_t mac, int down, int repeat, NSString *chars)
     }
 }
 
-// Modifier keys arrive as flag changes.
+// Escape opens the pause menu, which shows the last world view behind it. The renderer
+// keeps that view only when told to (bl_metal_keep_world), so Escape reaches the game once
+// it has: a frame later while a world is drawn, else at once.
+#define ESCAPES 8
+static struct { int down, repeat; NSString *chars; } escape[ESCAPES];
+static int nescape;
+static double escape_at;
+
+static void escape_send(void)
+{
+    if (!nescape || (!bl_metal_keep_world() && NSProcessInfo.processInfo.systemUptime - escape_at < 0.1)) return;
+    int n = nescape;
+    nescape = 0;
+    for (int i = 0; i < n; i++) {
+        key_now(kVK_Escape, escape[i].down, escape[i].repeat, escape[i].chars);
+        escape[i].chars = nil;
+    }
+}
+
+static void key(uint16_t mac, int down, int repeat, NSString *chars)
+{
+    if (mac != kVK_Escape) {
+        key_now(mac, down, repeat, chars);
+        return;
+    }
+    if (nescape == ESCAPES) return;
+    if (!nescape) escape_at = NSProcessInfo.processInfo.systemUptime;
+    escape[nescape].down = down, escape[nescape].repeat = repeat, escape[nescape].chars = chars;
+    nescape++;
+    escape_send();
+}
+
+// Modifier keys arrive as flag changes. The left and right keys each have their own bit
+// in the flags' low word (IOKit's NX_DEVICE*KEYMASK); a keyboard that sets only the
+// shared flag counts as the left key.
 static void modifiers(NSEvent *e)
 {
-    NSEventModifierFlags now = e.modifierFlags;
-    static const struct { NSEventModifierFlags flag; uint16_t mac; } mods[] = {
-        {NSEventModifierFlagShift, kVK_Shift}, {NSEventModifierFlagControl, kVK_Control},
-        {NSEventModifierFlagOption, kVK_Option}, {NSEventModifierFlagCapsLock, kVK_CapsLock},
+    NSEventModifierFlags now = e.modifierFlags, changed = now ^ mod_flags;
+    static const struct { NSEventModifierFlags flag, left, right; uint16_t mac_left, mac_right; } mods[] = {
+        {NSEventModifierFlagShift, 0x2, 0x4, kVK_Shift, kVK_RightShift},
+        {NSEventModifierFlagControl, 0x1, 0x2000, kVK_Control, kVK_RightControl},
+        {NSEventModifierFlagOption, 0x20, 0x40, kVK_Option, kVK_RightOption},
     };
-    for (size_t i = 0; i < sizeof mods / sizeof mods[0]; i++)
-        if ((now ^ mod_flags) & mods[i].flag) key(mods[i].mac, (now & mods[i].flag) != 0, 0, nil);
+    for (size_t i = 0; i < sizeof mods / sizeof mods[0]; i++) {
+        NSEventModifierFlags sides = mods[i].left | mods[i].right;
+        if (changed & sides) {
+            if (changed & mods[i].left) key(mods[i].mac_left, (now & mods[i].left) != 0, 0, nil);
+            if (changed & mods[i].right) key(mods[i].mac_right, (now & mods[i].right) != 0, 0, nil);
+        } else if (changed & mods[i].flag) {
+            key(mods[i].mac_left, (now & mods[i].flag) != 0, 0, nil);
+        }
+    }
+    // Caps Lock's flag is its light, not the key: each change is a press and a release, and
+    // the light is what GetKeyState's toggle bit reports.
+    if (changed & NSEventModifierFlagCapsLock) {
+        key(kVK_CapsLock, 1, 0, nil);
+        key(kVK_CapsLock, 0, 0, nil);
+        bl_input_vk_toggle(0x14, (now & NSEventModifierFlagCapsLock) != 0);
+    }
     mod_flags = now;
 }
 
@@ -400,6 +527,8 @@ static void button(int b, int down, uint32_t lp)
 // the view in a level); "frame:t:text|" types the text, a character a frame, with ~ for
 // Return (for the console: 50 is its key).
 void bl_cocoa_motion(int dx, int dy);
+static void wheel(int dz, uint32_t lp);
+static uint32_t cursor_lparam(void);
 static void script_keys(unsigned long frame)
 {
     static const char *script;
@@ -434,12 +563,56 @@ static void script_keys(unsigned long frame)
     }
 }
 
+// BL_UE_PLAY=1: the Unreal Engine version's window is the one played in (unreal/README.md),
+// and its plugin sends the keyboard and mouse here: UDP packets to 127.0.0.1:47801, "BLIN",
+// then a kind and two numbers: 1 a key (Mac key code, down; then the character it types,
+// 0 none, and whether it repeats), 2 mouse motion (dx, dy), 3 a mouse button (0 left,
+// 1 right, 2 middle; down), 4 the wheel (120 a notch up). They go the way the window's own
+// events do.
+static void ue_input(void)
+{
+    static int sock = -2;
+    if (sock == -2) {
+        const char *e = getenv("BL_UE_PLAY");
+        sock = -1;
+        if (e && strcmp(e, "0")) {
+            sock = socket(AF_INET, SOCK_DGRAM, 0);
+            struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(47801), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+            if (sock >= 0 && bind(sock, (struct sockaddr *)&a, sizeof a) == 0) {
+                fcntl(sock, F_SETFL, O_NONBLOCK);
+                fprintf(stderr, "[ue] input from 127.0.0.1:47801\n");
+            } else {
+                fprintf(stderr, "[ue] input: port 47801 not free (%s)\n", strerror(errno));
+                if (sock >= 0) close(sock);
+                sock = -1;
+            }
+        }
+    }
+    if (sock < 0) return;
+    struct { char magic[4]; uint32_t kind; int32_t a, b; uint32_t ch, repeat; } m;
+    while (recv(sock, &m, sizeof m, 0) == (ssize_t)sizeof m) {
+        if (memcmp(m.magic, "BLIN", 4)) continue;
+        switch (m.kind) {
+        case 1:
+            if (m.a < 0 || m.a > 0xFFFF) break;
+            key((uint16_t)m.a, m.b != 0, (int)m.repeat, m.ch ? [NSString stringWithFormat:@"%C", (unichar)m.ch] : nil);
+            break;
+        case 2: bl_cocoa_motion(m.a, m.b); break;
+        case 3: if (m.a >= 0 && m.a <= 7) button(m.a, m.b != 0, cursor_lparam()); break;
+        case 4: wheel(m.a, cursor_lparam()); break;
+        default: break;
+        }
+    }
+}
+
 void bl_cocoa_script_input(unsigned long frame, uint32_t hwnd)
 {
     static const char *script;
     static int init;
     if (!init) init = 1, script = getenv("BL_CLICKS");
     if (!game_hwnd) game_hwnd = hwnd;
+    escape_send();
+    ue_input();
     script_keys(frame);
     if (!script) return;
     for (const char *p = script; *p;) {
@@ -507,17 +680,32 @@ void bl_cocoa_motion(int dx, int dy)
         NSRect r = image_rect();
         NSPoint p = NSMakePoint(r.origin.x + (x + 0.5) * r.size.width / client_w,
                                 NSMaxY(r) - (y + 0.5) * r.size.height / client_h);
-        p = [window convertPointToScreen:[window.contentView convertPoint:p toView:nil]];
+        p = [window convertPointToScreen:[view convertPoint:p toView:nil]];
         CGWarpMouseCursorPosition(CGPointMake(p.x, NSMaxY(NSScreen.screens[0].frame) - p.y));
         CGAssociateMouseAndMouseCursorPosition(true);
     }
     bl_u32_PostMessageA_c(game_hwnd, WM_MOUSEMOVE, mouse_wparam(), cursor_lparam());
 }
 
+// The wheel in whole notches (120 each), which is how the game counts it. A trackpad or a
+// Magic Mouse sends many small moves: 30 points make a notch, and what is left over is kept
+// until the direction changes or the fingers come down again. While the mouse turns the
+// view (the wheel then changes weapons), the coasting after the fingers lift does nothing.
+static int scroll_steps(double dy, int precise, int began, int coasting)
+{
+    static double left;
+    if (!precise) return dy ? (int)copysign(fmax(1, round(fabs(dy))) * 120, dy) : 0;
+    if (began || left * dy < 0) left = 0;
+    if (coasting && captured) return 0;
+    left += dy * 4;
+    int dz = (int)(left / 120) * 120;
+    left -= dz;
+    return dz;
+}
+
 static void mouse(NSEvent *e)
 {
-    NSView *v = window.contentView;
-    NSPoint p = [v convertPoint:e.locationInWindow fromView:nil];
+    NSPoint p = [view convertPoint:e.locationInWindow fromView:nil];
     NSRect r = image_rect();
     int moved = e.type == NSEventTypeMouseMoved || e.type == NSEventTypeLeftMouseDragged ||
                 e.type == NSEventTypeRightMouseDragged || e.type == NSEventTypeOtherMouseDragged;
@@ -567,7 +755,8 @@ static void mouse(NSEvent *e)
         break;
     }
     case NSEventTypeScrollWheel: {
-        int dz = (int)(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 4 : 120));
+        int dz = scroll_steps(e.scrollingDeltaY, e.hasPreciseScrollingDeltas, e.phase == NSEventPhaseBegan,
+                              e.momentumPhase != NSEventPhaseNone);
         if (dz) wheel(dz, lp);
         break;
     }
@@ -582,9 +771,8 @@ static int mouse_for_game(NSEvent *e)
 {
     switch (e.type) {
     case NSEventTypeLeftMouseDown: case NSEventTypeRightMouseDown: case NSEventTypeOtherMouseDown: {
-        NSView *v = window.contentView;
         return window.isKeyWindow && e.timestamp > became_key_at &&
-               NSPointInRect([v convertPoint:e.locationInWindow fromView:nil], v.bounds);
+               NSPointInRect([view convertPoint:e.locationInWindow fromView:nil], view.bounds);
     }
     case NSEventTypeLeftMouseUp: case NSEventTypeRightMouseUp: case NSEventTypeOtherMouseUp: {
         int b = e.type == NSEventTypeLeftMouseUp ? 0 : e.type == NSEventTypeRightMouseUp ? 1 : (int)e.buttonNumber;
@@ -611,6 +799,7 @@ int bl_cocoa_pump(void)
     if (!window) return 0;
     last_pump_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     int any = 0;
+    escape_send();
     // Capture the mouse while the game hides the cursor or holds the mouse exclusively,
     // and only while the window has focus.
     bl_cocoa_capture_mouse(window.isKeyWindow && (bl_window_cursor_hidden() || bl_input_mouse_exclusive()));

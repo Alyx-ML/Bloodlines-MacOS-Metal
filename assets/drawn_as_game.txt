@@ -1,0 +1,4 @@
+# Character textures drawn exactly as the game draws them: without the added light, shine,
+# bumps, pores and rounding (runtime/d3d9/metal_render.m, drawn_as_game). One a line: the
+# texture's path, or the end of it. A change shows at the next start, with no build.
+models/character/npc/unique/santa_monica/jeanette/jeanette_face

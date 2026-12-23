@@ -1,7 +1,10 @@
 // Small Win32 imports of the engine modules: winmm timers, dbghelp ("Loader.dll"),
 // COM start-up, Winsock start-up, shlwapi, and the user32/gdi32 queries a headless
 // start-up makes. Windows, devices and sockets are not here yet.
+#include <CoreFoundation/CoreFoundation.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -65,12 +68,58 @@ uint32_t bl_u32_GetSystemMetrics_c(uint32_t i)
     }
 }
 
+static CFStringRef cf_text(const char *s)
+{
+    char utf8[4096];
+    if (!bl_cp1252_to_utf8(s, utf8, sizeof utf8)) return CFSTR("");
+    CFStringRef r = CFStringCreateWithCString(NULL, utf8, kCFStringEncodingUTF8);
+    return r ? r : CFSTR("");
+}
+
+// Shows a message box and waits for its answer: which of `ids` (0 ends them), -1 when it
+// cannot be shown.
+static int message_box(const char *caption, const char *text, const uint8_t ids[3], int def)
+{
+    static const CFStringRef label[8] = {NULL, CFSTR("OK"), CFSTR("Cancel"), CFSTR("Abort"),
+                                         CFSTR("Retry"), CFSTR("Ignore"), CFSTR("Yes"), CFSTR("No")};
+    // The default button first, then the others in their order.
+    int order[3] = {def, -1, -1}, n = 1;
+    for (int i = 0; i < 3 && ids[i]; i++)
+        if (i != def) order[n++] = i;
+    if (pthread_main_np()) bl_cocoa_capture_mouse(0);  // the pointer is needed to answer
+    CFOptionFlags answer = 0;
+    CFStringRef head = cf_text(caption), body = cf_text(text);
+    SInt32 failed = CFUserNotificationDisplayAlert(0, kCFUserNotificationNoteAlertLevel, NULL, NULL, NULL, head, body,
+                                                   label[ids[order[0]]], n > 1 ? label[ids[order[1]]] : NULL,
+                                                   n > 2 ? label[ids[order[2]]] : NULL, &answer);
+    CFRelease(head), CFRelease(body);
+    answer &= 3;
+    return failed || answer >= (CFOptionFlags)n ? -1 : order[answer];
+}
+
 uint32_t bl_u32_MessageBoxA_c(uint32_t w, uint32_t text, uint32_t caption, uint32_t type)
 {
-    (void)w, (void)type;
+    (void)w;
     fprintf(stderr, "[MessageBox] %s: %s\n", caption ? (const char *)bl_g2h(caption) : "",
             text ? (const char *)bl_g2h(text) : "");
-    return 1;  // IDOK
+    // In a window game the box is shown (message_box); else the answer is its default
+    // button, as Enter gives on Windows.
+    static const uint8_t buttons[6][3] = {
+        {1},          // MB_OK: IDOK
+        {1, 2},       // MB_OKCANCEL: IDOK, IDCANCEL
+        {3, 4, 5},    // MB_ABORTRETRYIGNORE: IDABORT, IDRETRY, IDIGNORE
+        {6, 7, 2},    // MB_YESNOCANCEL: IDYES, IDNO, IDCANCEL
+        {6, 7},       // MB_YESNO
+        {4, 2},       // MB_RETRYCANCEL: IDRETRY, IDCANCEL
+    };
+    uint32_t kind = type & 0xF, def = (type >> 8) & 0xF;
+    if (kind > 5) return 1;
+    if (def > 2 || !buttons[kind][def]) def = 0;
+    if (getenv("BL_WINDOW")) {
+        int pick = message_box(caption ? bl_g2h(caption) : "", text ? bl_g2h(text) : "", buttons[kind], (int)def);
+        if (pick >= 0) return buttons[kind][pick];
+    }
+    return buttons[kind][def];
 }
 
 static uint32_t next_fake_handle = 0x20000;

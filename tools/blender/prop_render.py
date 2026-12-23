@@ -16,7 +16,9 @@ args = sys.argv[sys.argv.index("--") + 1:]
 solid = args[0] == "--solid"  # plain grey, for dark textures that hide the shape
 out, objs = args[solid], args[solid + 1:]
 VIEWS = [(0, 10), (45, 10), (20, 45)]  # azimuth, elevation in degrees
-SIZE = 512
+if os.environ.get("PROP_VIEWS"):  # e.g. "270,10 225,10 250,45" for a prop facing -x
+    VIEWS = [tuple(map(float, v.split(","))) for v in os.environ["PROP_VIEWS"].split()]
+SIZE = int(os.environ.get("PROP_SIZE", 512))
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene

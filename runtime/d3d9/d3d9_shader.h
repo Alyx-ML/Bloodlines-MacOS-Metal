@@ -26,6 +26,7 @@ struct d3d_shader_info {
     int writes_depth;
     uint32_t color_outputs;  // pixel: oC<n> written (ps_1_x: bit 0)
     uint32_t const_read[8];  // float constants c<n> (n < 256) read, bit n; relative reads mark their base
+    int const_relative;      // a float constant is read through an address register (c[a0.x + n])
     // Constants the shader defines. D3D applies them over the constants the game sets,
     // for relative addressing too, so the renderer writes them into the uploaded copy.
     int ndefs, ndefis, ndefbs;
@@ -86,7 +87,8 @@ struct d3d_shader_variant {
     // surface's own colour, the first 2D texture it reads that is not a lightmap or
     // shadow (stage 0's with the fixed-function stages), alpha 1 (with albedo 2, a prop, its
     // tag, p.tag, for the contact shadows; 0.8 with 3, the map's own lightmapped surfaces, for the
-    // bounced light); mid grey for one that reads none.
+    // bounced light; with 4, a decal on them, its own alpha, to blend it in over the wall's);
+    // mid grey for one that reads none.
     uint8_t albedo;
     // Pixel: also write [[color(3)]] for the reflections (metal_render.m surface_texture):
     // the view-space normal, from the surface's slope (the view depth, in.fogz, across the
@@ -94,7 +96,9 @@ struct d3d_shader_variant {
     // [[texture(12)]] (xyz the normal, a the roughness) read where the first plain 2D
     // texture is; a the roughness, -1 without a map. With a map the bumps also shade the
     // light: the map's lights at [[buffer(4)]] ([0].x their count, then four float4 each,
-    // struct fog_light in metal_render.m).
+    // struct fog_light in metal_render.m). 2 also writes [[color(4)]] for the surface depth's
+    // rounded edges (metal_render.m bevel_run): the view-space normal from the slope alone;
+    // 3 writes it cleared instead (characters: no edges of theirs rounded).
     uint8_t surface;
     // Vertex: a character's own motion (metal_render.m, motion_draw): the body runs again
     // on last frame's constants at [[buffer(26)]], and the output is only the position
@@ -112,10 +116,29 @@ struct d3d_shader_variant {
     // BLVSOut.bls.x. Pixel: its colour as lit and fogged to [[buffer(5)]] at that id, and
     // nothing drawn.
     uint8_t strand;
+    // Vertex: a character's surface for the live lamps' shadow rays (metal_render.m, live
+    // lamps): each vertex's world position, its clip position as the game made it times the
+    // matrix in [[buffer(25)]] (four rows, then x: an offset onto the vertex id), to
+    // [[buffer(24)]] at that offset plus its vertex id. Drawn with no rasterizing.
+    uint8_t capture;
+    // Vertex: hair the renderer's physics sways (metal_render.m, Jeanette's own fringe beside
+    // her strands): [[buffer(24)]] holds the clip-space step of the whole swing (one float4,
+    // written by the physics last frame), then a float per vertex id, its share of it.
+    uint8_t sway;
     // Pixel: drawn for its depth alone (metal_render.m overlay_depth), kept where its alpha
     // is over a 4x4 ordered dither's threshold, so the effects that read the depth see a
     // see-through surface in proportion to how much of it shows.
     uint8_t dither;
+    // Pixel: a see-through draw (posters, smoke, glass) over the surfaces also writes
+    // [[color(4)]] as 0 0 0 and its alpha, which the renderer blends to take that much of
+    // the surfaces' facing away under it (metal_render.m pipe_key disp 3), so what is laid
+    // over a wall keeps its own edges instead of the wall's rounded ones.
+    uint8_t disp_alpha;
+    // Pixel: the world view's draws also write [[color(5)]], FSR 3's reactive mask (how
+    // much a pixel is a see-through effect whose history should count less; metal_render.m
+    // reactive_texture): 1 nothing (0, a solid surface), 2 its alpha, 3 its brightest
+    // channel, 4 that times its alpha.
+    uint8_t reactive;
 };
 
 // Soft shadows from the atlas (variant shadow_receiver): the atlas is seen as 8x8 cells
@@ -198,7 +221,10 @@ struct d3d_ps_params {
                               // holds up looking along it, 0 the rest (ps_pom)
     float pom_max;            // variant surface: with graze, the most its parallax goes deep, in
                               // world units
-    float pad[2];             // to the MSL struct's 16-byte size
+    float glow;               // variant albedo: the material glows, 1 whole, 2 where its texture's
+                              // alpha says, so the surfaces' colour marks it (bl_glow_tag; 0 not)
+    float atest;              // the jittered world view: this frame's phase plus 1, for its cut-outs'
+                              // alpha test (d3d9_shader.c ps_alpha_and_fog); 0 elsewhere
 };
 
 // Fixed-function pixel stages (draws with no pixel shader): the texture stage states

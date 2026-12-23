@@ -54,5 +54,6 @@ uint32_t bl_call_guest(void *cpu, uint32_t fn, enum bl_callconv conv, uint32_t t
                        const uint32_t *args);
 
 _Noreturn void bl_fatal(const char *fmt, ...);
+void bl_show_error(const char *text);  // on the screen, in a window game (bl_crash.c)
 
 #endif

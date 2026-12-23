@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <pthread.h>
+#include <removefile.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +55,7 @@ uint32_t bl_errno_to_win32(int err)
     case ENOTEMPTY: return BL_ERROR_DIR_NOT_EMPTY;
     case EXDEV: return BL_ERROR_NOT_SAME_DEVICE;
     case ENAMETOOLONG: return BL_ERROR_FILENAME_EXCED_RANGE;
+    case EILSEQ: return 123;  // ERROR_INVALID_NAME: a name the disk does not take
     default: return BL_ERROR_INVALID_PARAMETER;
     }
 }
@@ -162,19 +164,20 @@ static char data_dir[1024];
 
 const char *bl_data_dir(void) { return data_dir; }
 
-static void make_data_dirs(const char *mod)
+// 0, or the error of the first folder that is not there and could not be made.
+static int make_data_dirs(const char *mod)
 {
     static char last[256];
-    if (!strcasecmp(last, mod)) return;
-    snprintf(last, sizeof last, "%s", mod);
-    char p[1300];
-    mkdir(data_dir, 0755);
-    snprintf(p, sizeof p, "%s/%s", data_dir, mod);
-    mkdir(p, 0755);
-    snprintf(p, sizeof p, "%s/%s/save", data_dir, mod);
-    mkdir(p, 0755);
-    snprintf(p, sizeof p, "%s/%s/cfg", data_dir, mod);
-    mkdir(p, 0755);
+    if (!strcasecmp(last, mod)) return 0;
+    static const char *const subs[4] = {"", "", "/save", "/cfg"};
+    for (int i = 0; i < 4; i++) {
+        char p[1300];
+        if (i == 0) snprintf(p, sizeof p, "%s", data_dir);
+        else snprintf(p, sizeof p, "%s/%s%s", data_dir, mod, subs[i]);
+        if (mkdir(p, 0755) && errno != EEXIST) return errno;
+    }
+    snprintf(last, sizeof last, "%s", mod);  // only when all are there: tried again otherwise
+    return 0;
 }
 
 // `rest` is the path below the game folder, starting with a backslash.
@@ -235,13 +238,72 @@ static void migrate_data(void)
                 if (sd) closedir(sd);
             }
             if (!fresh) continue;
-            make_data_dirs(e->d_name);
-            if (i == 0) rmdir(to);  // copyfile would copy into an existing folder, not onto it
-            if (copyfile(from, to, NULL, COPYFILE_ALL | (i == 0 ? COPYFILE_RECURSIVE : 0)) == 0)
+            int none = make_data_dirs(e->d_name);
+            // Copied under another name first, so a copy that fails half way (a full disk) is
+            // not taken for the whole at the next start.
+            char part[1320];
+            snprintf(part, sizeof part, "%s.part", to);
+            removefile(part, NULL, REMOVEFILE_RECURSIVE);
+            int ok = !none && !copyfile(from, part, NULL, COPYFILE_ALL | (i == 0 ? COPYFILE_RECURSIVE : 0));
+            if (ok && i == 0) rmdir(to);  // the empty one
+            if (ok && !rename(part, to)) {
                 fprintf(stderr, "[files] copied %s/%s to %s\n", e->d_name, items[i], data_dir);
+                continue;
+            }
+            int why = none ? none : errno;
+            char text[4096];
+            snprintf(text, sizeof text, "Your earlier %s could not be copied (%s), so the game does not show %s.\n\n"
+                     "They are still in:\n%s\n\nThe game looks for them in:\n%s",
+                     i == 0 ? "saved games" : "settings", strerror(why), i == 0 ? "them" : "or use them", from, to);
+            removefile(part, NULL, REMOVEFILE_RECURSIVE);
+            fprintf(stderr, "[files] %s\n", text);
+            bl_show_error(text);
         }
     }
     closedir(d);
+}
+
+// Windows finds a file whatever the case of its name, and so does a Mac disk as it is
+// shipped. On one formatted to tell cases apart, each part of the path that is not there as
+// written (from `from` on) becomes the name in its folder that differs only in case.
+static int case_sensitive;
+static void match_case(char *host, size_t from)
+{
+    if (!case_sensitive || !access(host, F_OK)) return;
+    for (char *part = host + from; *part == '/' && part[1];) {
+        char *name = part + 1, *end = strchr(name, '/');
+        if (end) *end = 0;
+        if (access(host, F_OK)) {
+            *part = 0;
+            DIR *d = opendir(*host ? host : "/");
+            *part = '/';
+            int found = 0;
+            for (struct dirent *e; d && !found && (e = readdir(d));)
+                if (!strcasecmp(e->d_name, name)) memcpy(name, e->d_name, strlen(name)), found = 1;
+            if (d) closedir(d);
+            if (!found) {
+                if (end) *end = '/';
+                return;  // a new file, or none
+            }
+        }
+        if (!end) return;
+        *end = '/', part = end;
+    }
+}
+
+// The host path of `rest`, the path below the game folder (starting with a backslash).
+static int host_of(const char *rest, char *host, size_t cap)
+{
+    if (data_path(rest, host, cap)) {
+        match_case(host, strlen(data_dir));
+        return 1;
+    }
+    size_t n = (size_t)snprintf(host, cap, "%s%s", game_dir, rest);
+    if (n >= cap) return 0;
+    for (char *s = host + strlen(game_dir); *s; s++)
+        if (*s == '\\') *s = '/';
+    match_case(host, strlen(game_dir));
+    return 1;
 }
 
 int bl_path_to_host(const char *win, char *host, size_t cap)
@@ -259,12 +321,15 @@ int bl_path_to_host(const char *win, char *host, size_t cap)
         snprintf(host, cap, "/dev/null");
         return 1;
     }
-    if (data_path(rest, host, cap)) return 1;
-    size_t n = (size_t)snprintf(host, cap, "%s%s", game_dir, rest);
-    if (n >= cap) return 0;
-    for (char *s = host + strlen(game_dir); *s; s++)
-        if (*s == '\\') *s = '/';
-    return 1;
+    int high = 0;
+    for (const char *s = rest; *s; s++) high |= (uint8_t)*s >= 0x80;
+    if (!high) return host_of(rest, host, cap);
+    // The game's names are code page 1252 (a save called "Début"); the Mac's are UTF-8,
+    // and the disk refuses bytes that are not. One exception: a file whose name code page
+    // 1252 cannot spell is listed to the game by its own bytes (find_next), and opens by them.
+    char rest8[3100];
+    if (host_of(rest, host, cap) && !access(host, F_OK)) return 1;
+    return bl_cp1252_to_utf8(rest, rest8, sizeof rest8) && host_of(rest8, host, cap);
 }
 
 uint32_t bl_k32_GetCurrentDirectoryA_c(uint32_t len, uint32_t buf)
@@ -545,7 +610,10 @@ uint32_t bl_k32_SetEndOfFile_c(uint32_t h)
 
 uint32_t bl_k32_FlushFileBuffers_c(uint32_t h)
 {
-    return file_fd(h) >= 0;
+    int fd = file_fd(h);
+    if (fd < 0) { bl_set_last_error(BL_ERROR_INVALID_HANDLE); return 0; }
+    if (fsync(fd) && errno != EINVAL && errno != ENOTSUP) { bl_set_last_error(bl_errno_to_win32(errno)); return 0; }
+    return 1;  // pipes and the console have nothing to flush (EINVAL)
 }
 
 uint32_t bl_k32_CloseHandle_c(uint32_t h)
@@ -596,6 +664,11 @@ uint32_t bl_k32_MoveFileA_c(uint32_t from, uint32_t to)
     // A missing destination folder is the destination's error, anything else the source's.
     if (rename(a, b) == 0) return 1;
     int err = errno;
+    if (err == EXDEV) {  // another disk (the saves folder and the game's): copied, as Windows does
+        if (copyfile(a, b, NULL, COPYFILE_ALL | COPYFILE_RECURSIVE) == 0 && removefile(a, NULL, REMOVEFILE_RECURSIVE) == 0)
+            return 1;
+        err = errno;
+    }
     bl_set_last_error(err == ENOENT && access(a, F_OK) == 0 ? path_error(b, err) : path_error(a, err));
     return 0;
 }
@@ -635,7 +708,13 @@ static int find_next(struct find *f, uint32_t data)
     struct dirent *de;
     int all = !strcmp(f->pattern, "*.*") || !strcmp(f->pattern, "*");  // "*.*" also matches names without a dot
     while ((de = readdir(f->dir))) {
-        if (!all && fnmatch(f->pattern, de->d_name, FNM_CASEFOLD)) continue;
+        // The name as the game reads it: code page 1252 (bl_path_to_host turns it back).
+        char name1252[260];
+        const char *shown = bl_utf8_to_cp1252(de->d_name, name1252, sizeof name1252) ? name1252 : de->d_name;
+        if (!all && fnmatch(f->pattern, shown, FNM_CASEFOLD)) continue;
+        // macOS's own files, which Windows never shows: Finder's folder settings, and the
+        // "._" companions it writes on drives without extended attributes (exFAT).
+        if (!strcmp(de->d_name, ".DS_Store") || !strncmp(de->d_name, "._", 2)) continue;
         char path[2048];
         struct stat st;
         snprintf(path, sizeof path, "%s/%s", f->dir_path, de->d_name);
@@ -647,7 +726,7 @@ static int find_next(struct find *f, uint32_t data)
         put_filetime(data + 20, unix_to_filetime(st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec));
         U32(data + 28) = (uint32_t)((uint64_t)st.st_size >> 32);
         U32(data + 32) = (uint32_t)st.st_size;
-        put_str(data + 44, 260, de->d_name);
+        put_str(data + 44, 260, shown);
         return 1;
     }
     return 0;
@@ -789,8 +868,17 @@ static uint32_t virtual_alloc(uint32_t addr, uint32_t size, uint32_t type, uint3
 
 static uint32_t virtual_free(uint32_t addr, uint32_t size, uint32_t type)
 {
-    (void)size;
-    if (!(type & 0x8000)) return 1;  // MEM_DECOMMIT: keep the memory
+    if (!(type & 0x8000)) {  // MEM_DECOMMIT: the pages stay, emptied (committed again they read as 0)
+        for (int i = 0; i < MAX_REGIONS; i++)
+            if (regions[i].size && addr >= regions[i].base && addr - regions[i].base < regions[i].size) {
+                uint32_t left = regions[i].size - (addr - regions[i].base);
+                uint32_t n = size == 0 && addr == regions[i].base ? regions[i].size : size < left ? size : left;
+                memset(bl_g2h(addr), 0, n);
+                return 1;
+            }
+        bl_set_last_error(BL_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
     for (int i = 0; i < MAX_REGIONS; i++)
         if (regions[i].size && regions[i].base == addr) {
             bl_guest_free(regions[i].block);
@@ -1333,6 +1421,8 @@ void bl_win32_init(const char *dir, const char *cmdline)
     snprintf(game_dir, sizeof game_dir, "%s", dir);
     size_t n = strlen(game_dir);
     if (n && game_dir[n - 1] == '/') game_dir[n - 1] = 0;
+    case_sensitive = pathconf(game_dir, _PC_CASE_SENSITIVE) == 1;
+    if (case_sensitive) fprintf(stderr, "[files] the disk tells upper and lower case apart: names are matched as Windows does\n");
     migrate_data();
     char buf[1024];
     snprintf(buf, sizeof buf, "\"%s\\vampire.exe\"%s%s", BL_WIN_ROOT, cmdline && *cmdline ? " " : "",
@@ -1375,8 +1465,9 @@ uint32_t bl_k32_GetFileAttributesA_c(uint32_t name)
 {
     char host[1024];
     struct stat st;
-    if (!bl_path_to_host(G(name), host, sizeof host) || stat(host, &st)) {
-        bl_set_last_error(BL_ERROR_FILE_NOT_FOUND);
+    if (!bl_path_to_host(G(name), host, sizeof host)) return bad_path(), 0xffffffffu;
+    if (stat(host, &st)) {
+        bl_set_last_error(path_error(host, errno));  // a missing folder: PATH_NOT_FOUND
         return 0xffffffffu;  // INVALID_FILE_ATTRIBUTES
     }
     return attributes_of(&st);

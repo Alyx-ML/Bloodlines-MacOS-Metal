@@ -25,6 +25,7 @@
 #define MAX_CS 8192
 static pthread_mutex_t cs_mutex[MAX_CS];
 static uint8_t cs_used[MAX_CS];
+static uint32_t cs_owner[MAX_CS];  // the section each used slot was given to (its guest address)
 static pthread_mutex_t cs_table_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static pthread_mutex_t *cs_get(uint32_t cs)
@@ -41,7 +42,7 @@ static pthread_mutex_t *cs_get(uint32_t cs)
                 pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
                 pthread_mutex_init(&cs_mutex[k], &a);
                 pthread_mutexattr_destroy(&a);
-                cs_used[k] = 1;
+                cs_used[k] = 1, cs_owner[k] = cs;
                 i = k + 1;
             }
         if (!i) bl_fatal("too many critical sections");
@@ -53,7 +54,14 @@ static pthread_mutex_t *cs_get(uint32_t cs)
 
 uint32_t bl_k32_InitializeCriticalSection_c(uint32_t cs)
 {
+    // A section set up again without being deleted (its memory reused) keeps its slot,
+    // so the table does not fill. The index is trusted only when the slot is this section's.
+    pthread_mutex_lock(&cs_table_lock);
+    uint32_t i = U32(cs + 16);
+    if (i > MAX_CS || (i && !(cs_used[i - 1] && cs_owner[i - 1] == cs))) i = 0;
     memset(bl_g2h(cs), 0, 24);
+    U32(cs + 16) = i;
+    pthread_mutex_unlock(&cs_table_lock);
     cs_get(cs);
     return 0;
 }
@@ -64,7 +72,7 @@ uint32_t bl_k32_DeleteCriticalSection_c(uint32_t cs)
     uint32_t i = U32(cs + 16);
     if (i) {
         pthread_mutex_destroy(&cs_mutex[i - 1]);
-        cs_used[i - 1] = 0;
+        cs_used[i - 1] = 0, cs_owner[i - 1] = 0;
         U32(cs + 16) = 0;
     }
     pthread_mutex_unlock(&cs_table_lock);
@@ -529,7 +537,7 @@ uint32_t bl_k32_CreateThread_c(uint32_t sec, uint32_t stack, uint32_t start, uin
     // dwStackSize is the initial commit unless STACK_SIZE_PARAM_IS_A_RESERVATION; the
     // reserve is then the executable's default, 1 MB.
     uint32_t size = (stack + 0xffffu) & ~0xffffu;
-    if (!(flags & 0x10000) && size < (1u << 20)) size = 1u << 20;
+    if ((!(flags & 0x10000) || !size) && size < (1u << 20)) size = 1u << 20;  // a 0 reservation is the default too
     t->stack_size = size;
     if (getenv("BL_THREAD_TRACE")) fprintf(stderr, "[thread] start 0x%x stack %u (asked %u)\n", start, size, stack);
     uint32_t h = bl_handle_new(BL_H_THREAD, t);

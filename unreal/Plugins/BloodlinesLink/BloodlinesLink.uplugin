@@ -1,0 +1,16 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Bloodlines Link",
+	"Description": "Plays the running recompiled game in Unreal's window: its camera, its HUD and menus on top, your keys and mouse sent to it.",
+	"Category": "Bloodlines",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Modules": [
+		{ "Name": "BloodlinesLink", "Type": "Runtime", "LoadingPhase": "Default", "PlatformAllowList": [ "Mac" ] }
+	],
+	"Plugins": [
+		{ "Name": "ProceduralMeshComponent", "Enabled": true }
+	]
+}

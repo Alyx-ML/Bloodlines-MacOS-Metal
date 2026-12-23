@@ -1,9 +1,10 @@
-// Bakes a map's lighting again (lm_bake.m) and renders views of it with the map's own
+// Bakes a map's lighting again (lm_bake.m, denoised: lm_denoise.m) and renders views of it with the map's own
 // lightmaps and with the new ones, the light alone on each texture's mean colour
 // (reflectivity), from the same cameras. Writes <out>/<view>_before.png and _after.png
 // (game-derived pictures: keep them in build/) and prints how the two bakes' brightness
 // compares, face by face.
 //   bake_view <map.bsp> <out dir> [scale (4)] [bounces (3)] [x y z yaw pitch]...
+// scale "shipped": no bake, the map's shipped one instead (build/lightmaps, bl_bake_shipped).
 // With no cameras: four, from the player's start, facing 0, 90, 180 and 270 degrees.
 //   (built by tools/build_tests.sh into build/tests/)
 #import <CoreGraphics/CoreGraphics.h>
@@ -17,6 +18,7 @@
 
 #include "bl_bsp.h"
 #include "lm_bake.h"
+#include "lm_denoise.h"
 
 static NSString *const view_source =
     @"#include <metal_stdlib>\n"
@@ -81,7 +83,7 @@ int main(int argc, char **argv)
 {
     @autoreleasepool {
         if (argc < 3) {
-            fprintf(stderr, "usage: %s <map.bsp> <out dir> [scale] [bounces] [x y z yaw pitch]...\n", argv[0]);
+            fprintf(stderr, "usage: %s <map.bsp> <out dir> [scale|shipped] [bounces] [x y z yaw pitch]...\n", argv[0]);
             return 2;
         }
         char err[512], summary[1024];
@@ -94,7 +96,15 @@ int main(int argc, char **argv)
         printf("%s\n", summary);
         int scale = argc > 3 ? atoi(argv[3]) : 4, bounces = argc > 4 ? atoi(argv[4]) : 3;
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        struct bl_bake *b = bl_bake_map(dev, w, scale, bounces, err, sizeof err);
+        struct bl_bake *b;
+        if (argc > 3 && !strcmp(argv[3], "shipped")) {
+            char path[1200];
+            if (!(b = bl_bake_shipped(argv[1], w, path, sizeof path))) snprintf(err, sizeof err, "no shipped bake: %s", path);
+            else scale = b->scale;
+        } else {
+            b = bl_bake_map(dev, w, scale, bounces, err, sizeof err);
+            if (b && !bl_bake_denoise(b, w, err, sizeof err)) bl_bake_free(b), b = NULL;
+        }
         if (!b) {
             fprintf(stderr, "%s\n", err);
             return 1;

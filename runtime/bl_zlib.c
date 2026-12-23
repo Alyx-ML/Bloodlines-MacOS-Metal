@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
+#undef OF  // zlib's prototype macro; llasm_cpu.h's is the overflow flag
 
 #include "llasm_cpu.h"
 #include "bl_vm.h"

@@ -33,4 +33,11 @@ clang++ -o SRW srw-obj/*.o
 
 # llasm (D, LDC)
 ldc2 -O2 "$SR/llasm/llasm.d" --of=llasm --od=llasm-obj
-echo "built: $OUT/SRW $OUT/llasm"
+# The opt plugins recompile_module.sh runs: joining each translated routine's procs, and
+# the alias information for guest memory and the CPU state.
+LLVM="${LLVM:-/opt/homebrew/opt/llvm/bin}"
+for p in merge alias; do
+    clang++ -std=c++17 -O2 -shared -fPIC $("$LLVM/llvm-config" --cxxflags) -fno-rtti -undefined dynamic_lookup \
+        "$HERE/tools/sr_${p}_pass.cpp" -o "sr_$p.dylib"
+done
+echo "built: $OUT/SRW $OUT/llasm $OUT/sr_merge.dylib $OUT/sr_alias.dylib"

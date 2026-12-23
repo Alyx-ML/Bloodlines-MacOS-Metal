@@ -21,6 +21,9 @@ void bl_input_vk(int vk, int down)
     vk_down[vk] = (uint8_t)(down != 0);
 }
 
+// A lock key's toggle bit from its light (Caps Lock: bl_cocoa.m modifiers).
+void bl_input_vk_toggle(int vk, int on) { vk_toggle[vk & 0xFF] = (uint8_t)(on != 0); }
+
 uint32_t bl_u32_GetKeyState_c(uint32_t key)
 {
     key &= 0xFF;

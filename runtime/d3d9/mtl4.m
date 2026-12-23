@@ -1,4 +1,5 @@
 // Metal 4 encoders taking the renderer's Metal 3 calls (mtl4.h).
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -14,6 +15,7 @@ static mtl4_upload_fn upload;
 // buffer also keep what they view resident (`also`, refreshed with them).
 
 #define KEEP_FRAMES 300  // unused this long: dropped
+#define KEEP_FRAMES_NEW_MAP 8  // the same as another map opens (more than the GPU has in hand)
 static struct entry {
     void *obj, *also;
     unsigned long last;
@@ -26,6 +28,8 @@ static int dirty;
 
 static size_t hash(const void *p) { return (size_t)(((uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ull >> 24); }
 
+static atomic_int dropping;  // sweeps still to do for another map (mtl4_drop_unused)
+
 static struct entry *find(const void *p)
 {
     size_t m = cap - 1, h = hash(p) & m;
@@ -33,14 +37,15 @@ static struct entry *find(const void *p)
     return &table[h];
 }
 
-static void rebuild(size_t ncap, int sweep)
+// `keep`: what no frame of the last `keep` used is dropped; -1 nothing is.
+static void rebuild(size_t ncap, long keep)
 {
     struct entry *old = table;
     size_t ocap = cap;
     table = calloc(ncap, sizeof *table), cap = ncap, used = 0;
     for (size_t i = 0; i < ocap; i++) {
         if (!old[i].obj) continue;
-        if (sweep && now_frame - old[i].last > KEEP_FRAMES) {
+        if (keep >= 0 && now_frame - old[i].last > (unsigned long)keep) {
             [set removeAllocation:(__bridge id<MTLAllocation>)old[i].obj];
             CFRelease(old[i].obj);
             dirty = 1;
@@ -61,7 +66,7 @@ static void touch(void *p)
 
 static __attribute__((noinline)) void add(id<MTLResource> r)
 {
-    if (2 * (used + 1) > cap) rebuild(cap * 2, 0);
+    if (2 * (used + 1) > cap) rebuild(cap * 2, -1);
     void *also = NULL;
     if ([(id)r respondsToSelector:@selector(parentTexture)]) {
         id<MTLTexture> t = (id<MTLTexture>)r;
@@ -98,8 +103,12 @@ void mtl4_before_commit(void)
 void mtl4_end_frame(unsigned long frame)
 {
     now_frame = frame;
-    if (frame % 64 == 0) rebuild(cap, 1);
+    if (frame % KEEP_FRAMES_NEW_MAP == 0 && atomic_load(&dropping) > 0)
+        atomic_fetch_sub(&dropping, 1), rebuild(cap, KEEP_FRAMES_NEW_MAP);
+    else if (frame % 64 == 0) rebuild(cap, KEEP_FRAMES);
 }
+
+void mtl4_drop_unused(void) { atomic_store(&dropping, 8); }
 
 // --- setup -------------------------------------------------------------------------
 
@@ -242,7 +251,7 @@ id<MTLFence> mtl4_fence(void) { return fence; }
 // Commands in one compute encoder may overlap; each waits for the ones before it, as
 // they did in Metal 3's serial encoders.
 
-#define COMPUTE_STAGES (MTLStageDispatch | MTLStageBlit)
+#define COMPUTE_STAGES (MTLStageDispatch | MTLStageBlit | MTLStageAccelerationStructure)
 
 @implementation BLCompute {
     id<MTL4ComputeCommandEncoder> _e;
@@ -284,6 +293,13 @@ id<MTLFence> mtl4_fence(void) { return fence; }
     [compute_table setAddress:b.gpuAddress + o atIndex:i];
 }
 
+- (void)setAccelerationStructure:(id<MTLAccelerationStructure>)a atIndex:(NSUInteger)i
+{
+    if (!a) return;
+    mtl4_track(a);
+    [compute_table setResource:a.gpuResourceID atBufferIndex:i];
+}
+
 - (void)setBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i
 {
     NSUInteger o;
@@ -294,6 +310,15 @@ id<MTLFence> mtl4_fence(void) { return fence; }
 {
     [self next];
     [_e dispatchThreadgroups:groups threadsPerThreadgroup:threads];
+}
+
+- (void)buildAccelerationStructure:(id<MTLAccelerationStructure>)a
+                        descriptor:(MTL4AccelerationStructureDescriptor *)d
+                           scratch:(id<MTLBuffer>)scratch
+{
+    mtl4_track(a), mtl4_track(scratch);
+    [self next];
+    [_e buildAccelerationStructure:a descriptor:d scratchBuffer:(MTL4BufferRange){scratch.gpuAddress, scratch.length}];
 }
 
 - (void)dispatchAlongside:(MTLSize)groups threadsPerThreadgroup:(MTLSize)threads

@@ -675,7 +675,8 @@ id<MTLTexture> bl_detail_flat(id<MTLDevice> dev)
 // the half-width; the indices pairs, not triangles), the indices (uint32), the anchors (xyz) and
 // the rectangle of the game's texture to keep (u0 v0 u1 v1), all little-endian floats; then
 // optionally a count (uint32) and that many centres (xyz) of the game's triangles to draw
-// under the strips.
+// under the strips, and after those, likewise, of the game's triangles to draw as the game
+// does (strands only).
 const struct bl_hair_mesh *bl_detail_hair(id<MTLDevice> dev, uint64_t key, uint32_t w, uint32_t h)
 {
     static NSMutableDictionary<NSString *, NSValue *> *meshes;
@@ -697,9 +698,11 @@ const struct bl_hair_mesh *bl_detail_hair(id<MTLDevice> dev, uint64_t key, uint3
         if (d.length >= 20 && !memcmp(hd, "BLHM", 4) && (hd[1] == 1 || hd[1] == 3)) {
             uint32_t nv = hd[2], ni = hd[3], na = hd[4], vsize = hd[1] == 3 ? 48 : 32;
             size_t need = 20 + (size_t)nv * vsize + (size_t)ni * 4 + (size_t)na * 12 + 16;
-            uint32_t nb = 0;
+            uint32_t nb = 0, no = 0;
             if (d.length >= need + 4) memcpy(&nb, (const uint8_t *)d.bytes + need, 4);
-            if (d.length == need || d.length == need + 4 + (size_t)nb * 12) {
+            size_t own_at = need + 4 + (size_t)nb * 12;
+            if (hd[1] == 3 && d.length >= own_at + 4) memcpy(&no, (const uint8_t *)d.bytes + own_at, 4);
+            if (d.length == need || d.length == own_at || (no && d.length == own_at + 4 + (size_t)no * 12)) {
                 m = calloc(1, sizeof *m);
                 m->nverts = nv, m->nidx = ni, m->nanchors = na;
                 const uint8_t *p = (const uint8_t *)d.bytes + 20;
@@ -714,6 +717,7 @@ const struct bl_hair_mesh *bl_detail_hair(id<MTLDevice> dev, uint64_t key, uint3
                 memcpy(m->keep, p, 16), p += 16;
                 if (d.length > need)
                     m->nbase = nb, m->base = memcpy(malloc((size_t)nb * 12 + 1), p + 4, (size_t)nb * 12);
+                if (no) m->nown = no, m->own = memcpy(malloc((size_t)no * 12), (const uint8_t *)d.bytes + own_at + 4, (size_t)no * 12);
                 int bad = sv ? ni % 2 : ni % 3;  // an index past the vertices: the tool's output is wrong
                 for (uint32_t i = 0; i < ni; i++) bad |= m->idx[i] >= nv;
                 if (bad) fprintf(stderr, "[detail] %s: a hair index is past its %u vertices, or their count is wrong; not used\n", path, nv);
@@ -727,7 +731,7 @@ const struct bl_hair_mesh *bl_detail_hair(id<MTLDevice> dev, uint64_t key, uint3
                 if (bad || (nv && !m->tex)) {  // no strips at all keeps only `keep`: that is used
                     m->tex = nil, m->base_color = nil;
                     free((void *)m->verts), free((void *)m->strand), free((void *)m->idx), free((void *)m->anchors);
-                    free((void *)m->base);
+                    free((void *)m->base), free((void *)m->own);
                     free(m), m = NULL;
                 }
             }

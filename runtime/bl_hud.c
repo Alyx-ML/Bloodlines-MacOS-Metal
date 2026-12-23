@@ -149,28 +149,52 @@ static void vial_image(uint8_t *px, int iw, int ih, double unit, int pad, int ma
     double len = bottom - top;
     double fy = bottom - len * fmin(fmax(fill, 0), 1), r = 3 * unit, glow = GLOW_SIGMA * unit, soft = 2.5 * unit;
     double lc[3] = { liquid[0] / 255, liquid[1] / 255, liquid[2] / 255 };
+    // What depends on the column alone, or the row alone, worked out once for each: the
+    // blurred boxes are a column's blur times a row's, and the glass's roundness, its
+    // highlights and the liquid's wave go across it.
+    double *col = malloc(sizeof *col * 7 * (size_t)iw), *row = malloc(sizeof *row * 2 * (size_t)ih);
+    if (!col || !row) {
+        free(col), free(row);
+        return;
+    }
+    for (int i = 0; i < iw; i++) {
+        double x = i + .5, u = (x - cx) / hw, *c = col + 7 * i;
+        c[0] = box_blur(x, cx - hw, cx + hw, glow);
+        c[1] = box_blur(x - unit, cx - hw, cx + hw, soft);
+        c[2] = sqrt(fmax(0, 1 - u * u));
+        c[3] = 1.2 * unit * sin(x / unit * .9);
+        c[4] = .85 * exp(-pow((u + .45) / .12, 2)) + .25 * exp(-pow((u - .55) / .08, 2));
+        c[5] = pow(1 - c[2], 3);
+        c[6] = .35 * pow(c[2], 8);
+    }
+    for (int j = 0; j < ih; j++) {
+        double y = j + .5;
+        row[2 * j] = fy < bottom ? box_blur(y, fy, bottom, glow) : 0;
+        row[2 * j + 1] = box_blur(y - 2 * unit, top, bottom, soft);
+    }
     for (int j = 0; j < ih; j++)
         for (int i = 0; i < iw; i++) {
+            const double *cc = col + 7 * i;
             double x = i + .5, y = j + .5, p[4] = { 0, 0, 0, 0 };
-            if (fy < bottom) over(p, lc[0], lc[1], lc[2], .75 * box_blur(x, cx - hw, cx + hw, glow) * box_blur(y, fy, bottom, glow));
-            over(p, 0, 0, 0, .7 * box_blur(x - unit, cx - hw, cx + hw, soft) * box_blur(y - 2 * unit, top, bottom, soft));
+            if (fy < bottom) over(p, lc[0], lc[1], lc[2], .75 * cc[0] * row[2 * j]);
+            over(p, 0, 0, 0, .7 * cc[1] * row[2 * j + 1]);
             // The glass: a rounded box.
             double qx = fabs(x - cx) - hw + r, qy = fabs(y - (top + bottom) / 2) - len / 2 + r;
             double sd = hypot(fmax(qx, 0), fmax(qy, 0)) + fmin(fmax(qx, qy), 0) - r, vm = fmin(fmax(.5 - sd, 0), 1);
             if (vm > 0) {
-                double u = (x - cx) / hw, nz = sqrt(fmax(0, 1 - u * u));
-                double wave = 1.2 * unit * sin(x / unit * .9), c[3];
+                double nz = cc[2], wave = cc[3], c[3];
                 int liq = y > fy + wave;
                 if (liq) {
                     double depth = fmin(fmax((y - fy) / len, 0), 1);
-                    double men = .8 * exp(-pow((y - fy - wave - 1.5 * unit) / (1.4 * unit), 2));
+                    double z = (y - fy - wave - 1.5 * unit) / (1.4 * unit);
+                    double men = z * z < 40 ? .8 * exp(-pow(z, 2)) : 0;  // past that, under 1e-17
                     for (int k = 0; k < 3; k++)
-                        c[k] = lc[k] * (.35 + .75 * nz) * (1.05 - .35 * depth) + .35 * pow(nz, 8) * lc[k] + (lc[k] * .6 + .4) * men;
+                        c[k] = lc[k] * (.35 + .75 * nz) * (1.05 - .35 * depth) + cc[6] * lc[k] + (lc[k] * .6 + .4) * men;
                 } else {
-                    double e = pow(1 - nz, 3);
+                    double e = cc[5];
                     c[0] = .05 + .3 * e, c[1] = .045 + .3 * e, c[2] = .05 + .32 * e;
                 }
-                double hl = .85 * exp(-pow((u + .45) / .12, 2)) + .25 * exp(-pow((u - .55) / .08, 2));
+                double hl = cc[4];
                 for (int k = 0; k < 3; k++) c[k] = fmin(c[k] * (.55 + .45 * nz) + hl, 1);
                 over(p, c[0], c[1], c[2], (liq ? 1 : .72) * vm);
             }
@@ -185,6 +209,7 @@ static void vial_image(uint8_t *px, int iw, int ih, double unit, int pad, int ma
             o[0] = (uint8_t)lround(fmin(p[2] * fade, 1) * 255), o[1] = (uint8_t)lround(fmin(p[1] * fade, 1) * 255);
             o[2] = (uint8_t)lround(fmin(p[0] * fade, 1) * 255), o[3] = (uint8_t)lround(fmin(p[3] * fade, 1) * 255);
         }
+    free(col), free(row);
 }
 
 // The vial in `slot` (0 health, 1 blood) centred on cx: drawn again only when its size, fill

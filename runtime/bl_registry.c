@@ -6,11 +6,14 @@
 // ("V\t<path>\t<name>\t<type>\t<hex bytes>"). Paths start with HKCR, HKCU, HKLM or HKU
 // and compare without regard to case, like Windows. BL_REG_TRACE=1 logs every call.
 #include <ctype.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "bl_win32.h"
 
@@ -69,15 +72,24 @@ static void save(void)
     file_path(path, sizeof path);
     if (!path[0]) return;
     snprintf(tmp, sizeof tmp, "%s.new", path);
+    mkdir(bl_data_dir(), 0755);  // the first setting can come before any save or config.cfg made it
     FILE *f = fopen(tmp, "w");
-    if (!f) return;
+    if (!f) {
+        fprintf(stderr, "[registry] settings not saved: %s: %s\n", tmp, strerror(errno));
+        return;
+    }
     for (int i = 0; i < nkeys; i++) fprintf(f, "K\t%s\n", keys[i]);
     for (int i = 0; i < nvalues; i++) {
         fprintf(f, "V\t%s\t%s\t%u\t", values[i].key, values[i].name, values[i].type);
         for (uint32_t j = 0; j < values[i].size; j++) fprintf(f, "%02x", values[i].data[j]);
         fputc('\n', f);
     }
-    if (fclose(f) == 0) rename(tmp, path);
+    // On disk before it replaces the old file, so a crash leaves one or the other whole.
+    int bad = fflush(f) || ferror(f) || fsync(fileno(f));
+    if (fclose(f) || bad || rename(tmp, path)) {
+        fprintf(stderr, "[registry] settings not saved: %s: %s\n", path, strerror(errno));
+        unlink(tmp);
+    }
 }
 
 static void load(void)

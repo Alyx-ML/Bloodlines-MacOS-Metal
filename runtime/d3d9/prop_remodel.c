@@ -6,23 +6,82 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 struct entry {
     uint64_t key;
     uint32_t ntris;
     int brush;  // under brush/: keyed by its positions (brush_key), not its vertex numbers
+    int face;   // under faces/: one face of a map's, keyed by its positions, swapped alone in any draw
     char file[256];
 };
 
 static struct entry *entries;
 static size_t nentries;
 static int loaded;
+// The triangle counts listed, as ntris * 2 + brush, sorted: asked by every draw.
+static uint64_t *sizes;
+static size_t nsizes;
 static char dir[1024];
+// The materials ("materials/plaster/archa") with faces remodelled: from the face files'
+// folders, faces/<map>/<material with @ for />/.
+static char (*face_mats)[128];
+static size_t nface_mats;
 
 static int by_key(const void *a, const void *b)
 {
     uint64_t x = ((const struct entry *)a)->key, y = ((const struct entry *)b)->key;
     return x < y ? -1 : x > y;
+}
+
+static int by_size(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int size_listed(uint32_t ntris, int brush)
+{
+    uint64_t k = (uint64_t)ntris * 2 + brush;
+    return nsizes && bsearch(&k, sizes, nsizes, sizeof *sizes, by_size);
+}
+
+static void note_face_material(const char *file)
+{
+    const char *a = strchr(file + 6, '/'), *b = a ? strchr(a + 1, '/') : NULL;
+    if (!b || b - a - 1 >= 100) return;
+    char m[128];
+    int n = snprintf(m, sizeof m, "materials/%.*s", (int)(b - a - 1), a + 1);
+    for (int i = 0; i < n; i++) m[i] = m[i] == '@' ? '/' : (char)(m[i] >= 'A' && m[i] <= 'Z' ? m[i] + 32 : m[i]);
+    for (size_t i = 0; i < nface_mats; i++)
+        if (!strcmp(face_mats[i], m)) return;
+    face_mats = realloc(face_mats, sizeof *face_mats * (nface_mats + 1));
+    memcpy(face_mats[nface_mats++], m, sizeof m);
+}
+
+static void read_list(void)
+{
+    char list[1100];
+    snprintf(list, sizeof list, "%s/index.txt", dir);
+    FILE *f = fopen(list, "r");
+    if (!f) return;
+    size_t cap = 0;
+    struct entry e;
+    while (fscanf(f, "%16llx %u %255[^\n]", (unsigned long long *)&e.key, &e.ntris, e.file) == 3) {
+        e.brush = !strncmp(e.file, "brush/", 6);
+        e.face = !strncmp(e.file, "faces/", 6);
+        if (e.face) note_face_material(e.file);
+        if (nentries == cap) entries = realloc(entries, sizeof *entries * (cap = cap ? cap * 2 : 64));
+        entries[nentries++] = e;
+    }
+    fclose(f);
+    qsort(entries, nentries, sizeof *entries, by_key);
+    sizes = malloc(sizeof *sizes * (nentries ? nentries : 1));
+    nsizes = 0;
+    for (size_t i = 0; sizes && i < nentries; i++)
+        if (!entries[i].face) sizes[nsizes++] = (uint64_t)entries[i].ntris * 2 + !!entries[i].brush;
+    if (sizes) qsort(sizes, nsizes, sizeof *sizes, by_size);
+    fprintf(stderr, "[remodel] %zu meshes listed in %s (faces of %zu materials)\n", nentries, dir, nface_mats);
 }
 
 static void load_list(void)
@@ -35,36 +94,29 @@ static void load_list(void)
     if (!slash) return;
     *slash = 0;  // build/tests
     snprintf(dir, sizeof dir, "%s/../remodels", exe);
-    char list[1100];
-    snprintf(list, sizeof list, "%s/index.txt", dir);
-    FILE *f = fopen(list, "r");
-    if (!f) return;
-    size_t cap = 0;
-    struct entry e;
-    while (fscanf(f, "%16llx %u %255[^\n]", (unsigned long long *)&e.key, &e.ntris, e.file) == 3) {
-        e.brush = !strncmp(e.file, "brush/", 6);
-        if (nentries == cap) entries = realloc(entries, sizeof *entries * (cap = cap ? cap * 2 : 64));
-        entries[nentries++] = e;
-    }
-    fclose(f);
-    qsort(entries, nentries, sizeof *entries, by_key);
-    fprintf(stderr, "[remodel] %zu meshes listed in %s\n", nentries, dir);
+    read_list();
+}
+
+void prop_remodel_use_dir(const char *d)
+{
+    free(entries), free(sizes), free(face_mats);
+    entries = NULL, sizes = NULL, face_mats = NULL;
+    nentries = nsizes = nface_mats = 0;
+    loaded = 1;
+    snprintf(dir, sizeof dir, "%s", d);
+    read_list();
 }
 
 int prop_remodel_listed(uint32_t ntris)
 {
     if (!loaded) load_list();
-    for (size_t i = 0; i < nentries; i++)
-        if (entries[i].ntris == ntris && !entries[i].brush) return 1;
-    return 0;
+    return size_listed(ntris, 0);
 }
 
 int prop_remodel_brush_listed(uint32_t ntris)
 {
     if (!loaded) load_list();
-    for (size_t i = 0; i < nentries; i++)
-        if (entries[i].ntris == ntris && entries[i].brush) return 1;
-    return 0;
+    return size_listed(ntris, 1);
 }
 
 static int by_point(const void *a, const void *b)
@@ -77,13 +129,13 @@ static int by_point(const void *a, const void *b)
 
 // A brush remodel's key (tools/brush_panels.py pos_key): the first 8 bytes of the SHA-1 of
 // the distinct points the draw uses, each rounded to 1/16 unit as three int32, sorted.
-static uint64_t brush_key(const struct prop_in *in, const struct prop_elem *pe)
+static uint64_t points_key(const struct prop_in *in, const struct prop_elem *pe, const uint32_t *idx, uint32_t n)
 {
-    uint32_t n = in->ntris * 3, m = 0;
+    uint32_t m = 0;
     int32_t(*q)[3] = malloc(sizeof *q * (n ? n : 1));
     if (!q) return 0;
     for (uint32_t i = 0; i < n; i++) {
-        const float *p = (const float *)(in->data[pe->stream] + (size_t)in->idx[i] * in->stride[pe->stream] + pe->offset);
+        const float *p = (const float *)(in->data[pe->stream] + (size_t)idx[i] * in->stride[pe->stream] + pe->offset);
         for (int k = 0; k < 3; k++) q[i][k] = (int32_t)lrintf(p[k] * 16);
     }
     qsort(q, n, sizeof *q, by_point);
@@ -95,6 +147,11 @@ static uint64_t brush_key(const struct prop_in *in, const struct prop_elem *pe)
     uint64_t key = 0;
     for (int i = 0; i < 8; i++) key = key << 8 | d[i];
     return key;
+}
+
+static uint64_t brush_key(const struct prop_in *in, const struct prop_elem *pe)
+{
+    return points_key(in, pe, in->idx, in->ntris * 3);
 }
 
 static const struct prop_elem *find(const struct prop_in *in, int usage, int type)
@@ -242,12 +299,108 @@ static int wants_smooth(const char *file)
     return f != NULL;
 }
 
+// A remodel file read: per vertex position, normal and UV (8 floats), 3 u32 per triangle,
+// the original's positions (3 floats each, *no of them). 0 (said) when missing or broken.
+static int read_mesh(const struct entry *e, float **mvp, uint32_t **mip, uint32_t *nvp, uint32_t *ntp, float **origp,
+                     uint32_t *nop)
+{
+    char path[1400];
+    snprintf(path, sizeof path, "%s/%s", dir, e->file);
+    FILE *f = fopen(path, "rb");
+    uint32_t h[4];
+    if (!f || fread(h, 4, 4, f) != 4 || memcmp(h, "BLPM", 4)) {
+        fprintf(stderr, "[remodel] %s is missing or not a remodel file\n", path);
+        if (f) fclose(f);
+        return 0;
+    }
+    uint32_t nv = h[1], nt = h[2], no = h[3];
+    float *orig = malloc(sizeof(float) * 3 * (no ? no : 1)), *mv = malloc(sizeof(float) * 8 * (nv ? nv : 1));
+    uint32_t *mi = malloc(sizeof(uint32_t) * 3 * (nt ? nt : 1));
+    int ok = orig && mv && mi && fread(mv, sizeof(float) * 8, nv, f) == nv && fread(mi, 12, nt, f) == nt &&
+             fread(orig, 12, no, f) == no;
+    fclose(f);
+    if (!ok) fprintf(stderr, "[remodel] %s is cut short\n", path);
+    for (uint32_t i = 0; ok && i < nt * 3; i++)
+        if (mi[i] >= nv) {
+            fprintf(stderr, "[remodel] %s has a triangle past its vertices\n", path);
+            ok = 0;
+        }
+    if (!ok) {
+        free(orig), free(mv), free(mi);
+        return 0;
+    }
+    *mvp = mv, *mip = mi, *nvp = nv, *ntp = nt, *origp = orig, *nop = no;
+    return 1;
+}
+
+// The remodel's vertices written to out from vertex `base` on: each takes the game's
+// attributes interpolated from the nearest point of in's triangles, then the remodel's
+// position, normal and UV. `turn`: tangents and binormals turned with the remodel's normals.
+static void fill(const struct prop_in *in, const float *mv, uint32_t nv, struct prop_out *out, uint32_t base, int turn)
+{
+    const struct prop_elem *pe = find(in, 0, 2), *ne = find(in, 3, 2), *te = find(in, 5, 1);
+    for (uint32_t v = 0; v < nv; v++) {
+        const float *p = mv + 8 * v;
+        uint32_t ov = base + v;
+        float best = INFINITY, w[3] = {1, 0, 0};
+        uint32_t t = 0;
+        for (uint32_t i = 0; i < in->ntris; i++) {
+            float wi[3];
+            float dd = nearest(p, pos_of(in, pe, in->idx[3 * i]), pos_of(in, pe, in->idx[3 * i + 1]),
+                               pos_of(in, pe, in->idx[3 * i + 2]), wi);
+            if (dd < best) best = dd, t = i, memcpy(w, wi, sizeof w);
+        }
+        int near = w[1] > w[0] ? (w[2] > w[1] ? 2 : 1) : (w[2] > w[0] ? 2 : 0);
+        for (int b = 0; b < 16; b++) {
+            if (!out->data[b]) continue;
+            uint8_t *dst = out->data[b] + (size_t)ov * in->stride[b];
+            const uint8_t *src[3];
+            for (int j = 0; j < 3; j++) src[j] = in->data[b] + (size_t)in->idx[3 * t + j] * in->stride[b];
+            memcpy(dst, src[near], in->stride[b]);  // bytes no element covers
+            for (int i = 0; i < in->nel; i++) {
+                if (in->el[i].stream != b) continue;
+                const uint8_t *es[3] = {src[0] + in->el[i].offset, src[1] + in->el[i].offset, src[2] + in->el[i].offset};
+                blend(dst + in->el[i].offset, es, w, near, in->el[i].type);
+            }
+        }
+        // A brush remodel's faces turn away from the flat face under them (a panel's
+        // moulding): its tangent and binormal turned with them, by the turn from the
+        // original's normal to the remodel's.
+        if (turn && ne) {
+            float a[3], k[3];
+            memcpy(a, out->data[ne->stream] + (size_t)ov * in->stride[ne->stream] + ne->offset, 12);
+            const float *b = p + 3;
+            float la = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+            k[0] = a[1] * b[2] - a[2] * b[1], k[1] = a[2] * b[0] - a[0] * b[2], k[2] = a[0] * b[1] - a[1] * b[0];
+            float s = sqrtf(k[0] * k[0] + k[1] * k[1] + k[2] * k[2]) / (la > 0 ? la : 1);
+            float c = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la > 0 ? la : 1);
+            if (la > 0 && s > 1e-4f) {
+                for (int j = 0; j < 3; j++) k[j] /= s * la;
+                for (int i = 0; i < in->nel; i++) {
+                    const struct prop_elem *el = &in->el[i];
+                    if ((el->usage != 6 && el->usage != 7) || el->type != 2 || !out->data[el->stream]) continue;
+                    float t[3], r[3];
+                    uint8_t *at = out->data[el->stream] + (size_t)ov * in->stride[el->stream] + el->offset;
+                    memcpy(t, at, 12);
+                    float kt = k[0] * t[0] + k[1] * t[1] + k[2] * t[2];
+                    float kx[3] = {k[1] * t[2] - k[2] * t[1], k[2] * t[0] - k[0] * t[2], k[0] * t[1] - k[1] * t[0]};
+                    for (int j = 0; j < 3; j++) r[j] = t[j] * c + kx[j] * s + k[j] * kt * (1 - c);
+                    memcpy(at, r, 12);
+                }
+            }
+        }
+        memcpy(out->data[pe->stream] + (size_t)ov * in->stride[pe->stream] + pe->offset, p, 12);
+        if (ne) memcpy(out->data[ne->stream] + (size_t)ov * in->stride[ne->stream] + ne->offset, p + 3, 12);
+        if (te) memcpy(out->data[te->stream] + (size_t)ov * in->stride[te->stream] + te->offset, p + 6, 8);
+    }
+}
+
 static int remodel(const struct prop_in *in, struct prop_out *out, char *name, size_t namelen, int brush)
 {
     memset(out, 0, sizeof *out);
     if (!loaded) load_list();
     if (!nentries) return 0;
-    const struct prop_elem *pe = find(in, 0, 2), *ne = find(in, 3, 2), *te = find(in, 5, 1);
+    const struct prop_elem *pe = find(in, 0, 2);
     uint32_t low = UINT32_MAX, high = 0;
     for (uint32_t i = 0; i < in->ntris * 3; i++) {
         for (int b = 0; b < 16; b++)
@@ -274,31 +427,12 @@ static int remodel(const struct prop_in *in, struct prop_out *out, char *name, s
     if ((e = bsearch(&k, entries, nentries, sizeof *entries, by_key)))
         while (e > entries && e[-1].key == k.key) e--;
     for (; e && e < entries + nentries && e->key == k.key && !mv; e++) {
-        if (e->ntris != in->ntris || e->brush != brush) continue;
-        char path[1400];
-        snprintf(path, sizeof path, "%s/%s", dir, e->file);
-        FILE *f = fopen(path, "rb");
-        uint32_t h[4];
-        if (!f || fread(h, 4, 4, f) != 4 || memcmp(h, "BLPM", 4)) {
-            fprintf(stderr, "[remodel] %s is missing or not a remodel file\n", path);
-            if (f) fclose(f);
-            continue;
-        }
-        nv = h[1], nt = h[2];
-        uint32_t no = h[3];
-        float *orig = malloc(sizeof(float) * 3 * (no ? no : 1));
-        mv = malloc(sizeof(float) * 8 * (nv ? nv : 1));
-        mi = malloc(sizeof(uint32_t) * 3 * (nt ? nt : 1));
-        int ok = orig && mv && mi && fread(mv, sizeof(float) * 8, nv, f) == nv && fread(mi, 12, nt, f) == nt &&
-                 fread(orig, 12, no, f) == no;
-        fclose(f);
-        if (!ok) fprintf(stderr, "[remodel] %s is cut short\n", path);
-        for (uint32_t i = 0; ok && i < nt * 3; i++)
-            if (mi[i] >= nv) {
-                fprintf(stderr, "[remodel] %s has a triangle past its vertices\n", path);
-                ok = 0;
-            }
-        if (ok && !pe) {
+        if (e->ntris != in->ntris || e->brush != brush || e->face) continue;
+        float *orig;
+        uint32_t no;
+        if (!read_mesh(e, &mv, &mi, &nv, &nt, &orig, &no)) continue;
+        int ok = 1;
+        if (!pe) {
             static int said;
             if (!said++) fprintf(stderr, "[remodel] %s: the game's positions are not 3 floats, not drawn\n", e->file);
             ok = 0;
@@ -323,7 +457,7 @@ static int remodel(const struct prop_in *in, struct prop_out *out, char *name, s
         // this draw would have its key.
         static int logged;
         for (size_t i = 0; i < nentries && logged < 20 && pe; i++)
-            if (entries[i].ntris == in->ntris && !entries[i].brush) {
+            if (entries[i].ntris == in->ntris && !entries[i].brush && !entries[i].face) {
                 const float *p0 = pos_of(in, pe, in->idx[0]);
                 fprintf(stderr, "[remodel] %u-triangle draw with key %016llx, first point %g %g %g: no remodel\n",
                         in->ntris, (unsigned long long)k.key, p0[0], p0[1], p0[2]);
@@ -335,59 +469,7 @@ static int remodel(const struct prop_in *in, struct prop_out *out, char *name, s
 
     for (int b = 0; b < 16; b++)
         if (in->data[b]) out->data[b] = calloc(nv, in->stride[b]);
-    for (uint32_t v = 0; v < nv; v++) {
-        const float *p = mv + 8 * v;
-        float best = INFINITY, w[3] = {1, 0, 0};
-        uint32_t t = 0;
-        for (uint32_t i = 0; i < in->ntris; i++) {
-            float wi[3];
-            float dd = nearest(p, pos_of(in, pe, in->idx[3 * i]), pos_of(in, pe, in->idx[3 * i + 1]),
-                               pos_of(in, pe, in->idx[3 * i + 2]), wi);
-            if (dd < best) best = dd, t = i, memcpy(w, wi, sizeof w);
-        }
-        int near = w[1] > w[0] ? (w[2] > w[1] ? 2 : 1) : (w[2] > w[0] ? 2 : 0);
-        for (int b = 0; b < 16; b++) {
-            if (!out->data[b]) continue;
-            uint8_t *dst = out->data[b] + (size_t)v * in->stride[b];
-            const uint8_t *src[3];
-            for (int j = 0; j < 3; j++) src[j] = in->data[b] + (size_t)in->idx[3 * t + j] * in->stride[b];
-            memcpy(dst, src[near], in->stride[b]);  // bytes no element covers
-            for (int i = 0; i < in->nel; i++) {
-                if (in->el[i].stream != b) continue;
-                const uint8_t *es[3] = {src[0] + in->el[i].offset, src[1] + in->el[i].offset, src[2] + in->el[i].offset};
-                blend(dst + in->el[i].offset, es, w, near, in->el[i].type);
-            }
-        }
-        // A brush remodel's faces turn away from the flat face under them (a panel's
-        // moulding): its tangent and binormal turned with them, by the turn from the
-        // original's normal to the remodel's.
-        if (brush && ne) {
-            float a[3], k[3];
-            memcpy(a, out->data[ne->stream] + (size_t)v * in->stride[ne->stream] + ne->offset, 12);
-            const float *b = p + 3;
-            float la = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-            k[0] = a[1] * b[2] - a[2] * b[1], k[1] = a[2] * b[0] - a[0] * b[2], k[2] = a[0] * b[1] - a[1] * b[0];
-            float s = sqrtf(k[0] * k[0] + k[1] * k[1] + k[2] * k[2]) / (la > 0 ? la : 1);
-            float c = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la > 0 ? la : 1);
-            if (la > 0 && s > 1e-4f) {
-                for (int j = 0; j < 3; j++) k[j] /= s * la;
-                for (int i = 0; i < in->nel; i++) {
-                    const struct prop_elem *el = &in->el[i];
-                    if ((el->usage != 6 && el->usage != 7) || el->type != 2 || !out->data[el->stream]) continue;
-                    float t[3], r[3];
-                    uint8_t *at = out->data[el->stream] + (size_t)v * in->stride[el->stream] + el->offset;
-                    memcpy(t, at, 12);
-                    float kt = k[0] * t[0] + k[1] * t[1] + k[2] * t[2];
-                    float kx[3] = {k[1] * t[2] - k[2] * t[1], k[2] * t[0] - k[0] * t[2], k[0] * t[1] - k[1] * t[0]};
-                    for (int j = 0; j < 3; j++) r[j] = t[j] * c + kx[j] * s + k[j] * kt * (1 - c);
-                    memcpy(at, r, 12);
-                }
-            }
-        }
-        memcpy(out->data[pe->stream] + (size_t)v * in->stride[pe->stream] + pe->offset, p, 12);
-        if (ne) memcpy(out->data[ne->stream] + (size_t)v * in->stride[ne->stream] + ne->offset, p + 3, 12);
-        if (te) memcpy(out->data[te->stream] + (size_t)v * in->stride[te->stream] + te->offset, p + 6, 8);
-    }
+    fill(in, mv, nv, out, 0, brush);
     if (wants_smooth(name)) {
         int n = smooth_colours(in, out, mv, nv);
         static int said;
@@ -428,4 +510,141 @@ uint64_t prop_remodel_brush_key(const struct prop_in *in)
     for (uint32_t i = 0; i < in->ntris * 3; i++)
         if (in->idx[i] >= in->nverts[pe->stream]) return 0;
     return brush_key(in, pe);
+}
+
+int prop_remodel_face_material(const char *name)
+{
+    if (!loaded) load_list();
+    for (size_t i = 0; name && i < nface_mats; i++)
+        if (!strcasecmp(face_mats[i], name)) return 1;
+    return 0;
+}
+
+static uint32_t root_of(uint32_t *up, uint32_t i)
+{
+    while (up[i] != i) i = up[i] = up[up[i]];
+    return i;
+}
+
+static int by_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static uint32_t slot_of(const uint32_t *vs, uint32_t nu, uint32_t v)
+{
+    const uint32_t *p = bsearch(&v, vs, nu, sizeof *vs, by_u32);
+    return (uint32_t)(p - vs);
+}
+
+int prop_remodel_faces(const struct prop_in *in, struct prop_out *out, char *name, size_t namelen, uint32_t *swapped)
+{
+    memset(out, 0, sizeof *out);
+    *swapped = 0;
+    if (!loaded) load_list();
+    const struct prop_elem *pe = find(in, 0, 2);
+    uint32_t ni = in->ntris * 3;
+    if (!nface_mats || !pe || !in->data[pe->stream] || !ni) return 0;
+    for (uint32_t i = 0; i < ni; i++)
+        for (int b = 0; b < 16; b++)
+            if (in->data[b] && in->idx[i] >= in->nverts[b]) return 0;
+    // The draw's faces: its triangles joined by the vertices they share (a map's faces
+    // share none, each having its own lightmap coordinates).
+    uint32_t *vs = malloc(sizeof *vs * ni), *up = malloc(sizeof *up * ni), *sub = malloc(sizeof *sub * ni);
+    uint64_t *order = malloc(sizeof *order * in->ntris);  // root << 32 | triangle, sorted: the faces in turn
+    if (!vs || !up || !order || !sub) {
+        free(vs), free(up), free(order), free(sub);
+        return 0;
+    }
+    memcpy(vs, in->idx, sizeof *vs * ni);
+    qsort(vs, ni, sizeof *vs, by_u32);
+    uint32_t nu = 0;
+    for (uint32_t i = 0; i < ni; i++)
+        if (!nu || vs[i] != vs[nu - 1]) vs[nu++] = vs[i];
+    for (uint32_t i = 0; i < nu; i++) up[i] = i;
+    for (uint32_t t = 0; t < in->ntris; t++) {
+        uint32_t a = root_of(up, slot_of(vs, nu, in->idx[3 * t]));
+        for (int j = 1; j < 3; j++) {
+            uint32_t b = root_of(up, slot_of(vs, nu, in->idx[3 * t + j]));
+            if (a != b) up[b] = a;
+        }
+    }
+    for (uint32_t t = 0; t < in->ntris; t++) order[t] = (uint64_t)root_of(up, slot_of(vs, nu, in->idx[3 * t])) << 32 | t;
+    qsort(order, in->ntris, sizeof *order, by_size);
+    // Each face looked up by its points; the ones remodelled read.
+    struct face_hit {
+        uint32_t first, n;  // in order
+        float *mv;
+        uint32_t *mi, nv, nt;
+    } *hits = NULL;
+    uint32_t nhits = 0, kept_tris = 0;
+    for (uint32_t g = 0; g < in->ntris;) {
+        uint32_t r = (uint32_t)(order[g] >> 32), n = 0;
+        while (g + n < in->ntris && (uint32_t)(order[g + n] >> 32) == r) n++;
+        for (uint32_t k = 0; k < n; k++) memcpy(sub + 3 * k, in->idx + 3 * (uint32_t)order[g + k], 12);
+        struct entry key = {.key = points_key(in, pe, sub, 3 * n)}, *e = NULL;
+        if (key.key && (e = bsearch(&key, entries, nentries, sizeof *entries, by_key)))
+            while (e > entries && e[-1].key == key.key) e--;
+        float *mv = NULL, *orig = NULL;
+        uint32_t *mi = NULL, nv = 0, nt = 0, no = 0;
+        for (; e && e < entries + nentries && e->key == key.key && !mv; e++)
+            if (e->face && e->ntris == n && read_mesh(e, &mv, &mi, &nv, &nt, &orig, &no)) {
+                free(orig);
+                if (!nhits) snprintf(name, namelen, "%s", e->file);
+            }
+        if (mv) {
+            hits = realloc(hits, sizeof *hits * (nhits + 1));
+            hits[nhits++] = (struct face_hit){g, n, mv, mi, nv, nt};
+        } else
+            kept_tris += n;
+        g += n;
+    }
+    if (!nhits) {
+        free(vs), free(up), free(order), free(sub);
+        return 0;
+    }
+    // The faces kept as they are (their vertices numbered anew), then each remodel.
+    uint32_t *renum = up;  // by slot, done with the joins
+    for (uint32_t i = 0; i < nu; i++) renum[i] = UINT32_MAX;
+    uint32_t nv = 0, nidx = kept_tris * 3;
+    char *hit_tri = calloc(in->ntris, 1);
+    for (uint32_t h = 0; h < nhits; h++) {
+        for (uint32_t k = 0; k < hits[h].n; k++) hit_tri[(uint32_t)order[hits[h].first + k]] = 1;
+        nidx += hits[h].nt * 3;
+    }
+    for (uint32_t t = 0; t < in->ntris; t++)
+        for (int j = 0; j < 3 && !hit_tri[t]; j++) {
+            uint32_t sl = slot_of(vs, nu, in->idx[3 * t + j]);
+            if (renum[sl] == UINT32_MAX) renum[sl] = nv++;
+        }
+    uint32_t nkept = nv;
+    for (uint32_t h = 0; h < nhits; h++) nv += hits[h].nv;
+    out->idx = malloc(sizeof *out->idx * (nidx ? nidx : 1));
+    for (int b = 0; b < 16; b++)
+        if (in->data[b]) out->data[b] = calloc(nv ? nv : 1, in->stride[b]);
+    uint32_t o = 0;
+    for (uint32_t t = 0; t < in->ntris; t++)
+        for (int j = 0; j < 3 && !hit_tri[t]; j++) {
+            uint32_t v = in->idx[3 * t + j], w = renum[slot_of(vs, nu, v)];
+            out->idx[o++] = w;
+            for (int b = 0; b < 16; b++)
+                if (out->data[b])
+                    memcpy(out->data[b] + (size_t)w * in->stride[b], in->data[b] + (size_t)v * in->stride[b], in->stride[b]);
+        }
+    uint32_t base = nkept;
+    for (uint32_t h = 0; h < nhits; h++) {
+        struct face_hit *f = &hits[h];
+        for (uint32_t k = 0; k < f->n; k++) memcpy(sub + 3 * k, in->idx + 3 * (uint32_t)order[f->first + k], 12);
+        struct prop_in one = *in;
+        one.idx = sub, one.ntris = f->n;
+        fill(&one, f->mv, f->nv, out, base, 1);
+        for (uint32_t i = 0; i < f->nt * 3; i++) out->idx[o++] = base + f->mi[i];
+        base += f->nv;
+        free(f->mv), free(f->mi);
+    }
+    out->nverts = nv, out->nidx = nidx;
+    *swapped = nhits;
+    free(hits), free(hit_tri), free(vs), free(up), free(order), free(sub);
+    return 1;
 }

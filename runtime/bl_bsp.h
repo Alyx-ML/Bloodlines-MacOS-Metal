@@ -16,7 +16,14 @@ struct bl_light {
     float seen;          // 0..1: whether it is in the part of the map the camera is in (smoothed):
                          // for lighting things, which a fitting hiding it from the camera does not darken
     int spot;            // 1 a spot
+    int fixture;         // a lamp you can see (bl_bsp_worldlight's fixture) once the map's surfaces
+                         // are read, else 1; a light without one is a hidden fill
 };
+
+// A map's file, whole: read once and shared by all who hold it, NULL when it cannot be read.
+// Each gives it back (bl_map_file_done).
+const uint8_t *bl_map_file(const char *host_path, long *size);
+void bl_map_file_done(const uint8_t *data);
 
 // Called with the host path of each file the game opens; a .bsp under maps/ is loaded.
 void bl_bsp_note_open(const char *host_path);
@@ -56,6 +63,11 @@ struct bl_bsp_texdata {
     float reflectivity[3];  // the texture's mean colour, linear, as the map compiler used it
     int width, height;
     char name[128];         // material, without materials/ and .vmt
+    int see_through;        // alpha-tested or translucent: light passes (bl_materials_see_through;
+                            // read with the props, else 0)
+    int glow;               // glows (the same): 1 whole (drawn unlit), 2 where its texture's alpha says
+    char texture[128];      // its texture ($basetexture, lower case, without materials/; read the same)
+    int glow_texture;       // where it glows: its texture's number in bl_bsp_world's glow (else -1)
 };
 struct bl_bsp_worldlight {  // dworldlight_t
     float origin[3], intensity[3], normal[3];
@@ -64,7 +76,12 @@ struct bl_bsp_worldlight {  // dworldlight_t
     float stopdot, stopdot2, exponent, radius;
     float att[3];           // constant, linear, quadratic
     int flags, texinfo, owner;
+    int fixture;            // a lamp you can see, within BL_FIXTURE_REACH of it: 1 a glow sprite, 2 a
+                            // prop's glowing part (a bulb), 3 a glowing face (a lit sign or window); 0 none
+    float bulb[3];          // where its light comes from: its lamp's glow sprite (bl_bsp.c glow_of),
+                            // else its origin
 };
+#define BL_FIXTURE_REACH 48.0f
 struct bl_bsp_world {
     char name[128];  // e.g. sm_asylum_1.bsp
     float (*verts)[3];
@@ -86,8 +103,10 @@ struct bl_bsp_world {
     int nsamples;
     int means;          // each face's mean colour per style comes before its samples
     int nmodels;
+    char (*model_class)[32];  // each model's entity's classname ("worldspawn" for 0; "" none)
     struct bl_props *props;  // the static props that cast shadows (NULL: their lump not as expected)
     char props_err[128];
+    struct bl_glow *glow;    // the static props' glowing parts (bl_props_glow; read with the props, else NULL)
     // The BSP tree, to tell open space from solid (bl_bsp_world_open).
     float (*planes)[4];  // normal, dist
     int nplanes;

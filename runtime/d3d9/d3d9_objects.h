@@ -52,14 +52,21 @@ struct obj {
     uint8_t rain_flip;         // with rain: the drop stored upside down
     int wet;                   // textures: how its material takes the rain (metal_render.m material_wet)
     int rock;                  // textures: rock or cliff (metal_render.m material_rock)
+    const char *tex_name;      // textures: the game's name for it ("materials/signs/foxysign"), or NULL
+    int glow, glow_gen;        // textures: its material glows on the open map (metal_render.m
+                               // texture_glow: 1 whole, 2 where its alpha says), as of map glow_gen
+    int faces;                 // textures: some of a map's faces drawn with it remodelled (prop_remodel_face_material)
     void *sound;               // DirectSound buffer state (dsound.c)
     int dirty;                 // guest memory changed since the last upload
     int rewrites;              // static vertex buffers: times rewritten after first use
     int used;                  // textures: bound for a draw since the last upload
     int prefetched;            // textures: their upscale and maps asked for ahead (d3d_image_changed)
     uint32_t fills;            // textures: times the game changed the top level (d3d_image_changed)
+    uint32_t quick;            // textures: top-level rewrites soon after the one before (texture_of)
+    uint64_t top_frame;        // textures: the frame of the last top-level upload (texture_of)
     uint64_t serial;           // never reused, unlike the address once freed: what the renderer's
                                // caches remember objects by
+    void *lightmap;            // textures: its lightmap page (metal_render.m lightmap_for), or NULL
 };
 
 struct obj *obj_new(enum obj_type type, uint32_t vtbl);

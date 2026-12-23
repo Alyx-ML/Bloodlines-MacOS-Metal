@@ -26,10 +26,11 @@ static struct map {
     int vis_len, nclusters;
     struct bl_light *lights;
     int *light_cluster;
+    int *light_src;  // each light's place in the lump (bl_bsp_world's lights)
     int nlights;
 } *map;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-// The open map's surfaces go to the renderer's light probes (gi_probes.h), which keep them.
+// The open map's surfaces go to the lighting rebake (d3d9/lm_bake.m), which keeps them.
 void bl_map_note(struct bl_bsp_world *w, const char *host_path);
 
 static int rd32(const uint8_t *p) { int v; memcpy(&v, p, 4); return v; }
@@ -39,7 +40,7 @@ static int rd16(const uint8_t *p) { int16_t v; memcpy(&v, p, 2); return v; }
 static void free_map(struct map *m)
 {
     if (!m) return;
-    free(m->planes), free(m->nodes), free(m->leaves), free(m->vis), free(m->lights), free(m->light_cluster);
+    free(m->planes), free(m->nodes), free(m->leaves), free(m->vis), free(m->lights), free(m->light_cluster), free(m->light_src);
     free(m);
 }
 
@@ -61,6 +62,27 @@ static int ent_value(const char *e, const char *key, char *out, size_t outlen)
 // mapper put the light itself a little off it: the pier lamps' 10 units out along the
 // arm, others' 20. A light whose nearest glow sprite is within 24 units moves onto it,
 // so the haze and glints start at the bulb.
+// The glow sprite (of ng at g) a light at o belongs to, to give its light from (-1 none, or
+// already there): the nearest within 24 units; else, for a spot shining down, one 24 to 100
+// units under it and within 16 to the side (sm_hub_1's lamp post at -1313 1667, whose light
+// hangs over its arm, 65 units above the globe).
+static int glow_of(const float (*g)[3], int ng, const float o[3], int spot, const float dir[3])
+{
+    float best = 24.0f * 24.0f;
+    int at = -1;
+    for (int j = 0; j < ng; j++) {
+        float dx = g[j][0] - o[0], dy = g[j][1] - o[1], dz = g[j][2] - o[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best) best = d2, at = j;
+    }
+    if (at >= 0) return best > 1.0f ? at : -1;
+    if (!spot || dir[2] > -0.7f) return -1;
+    for (int j = 0; j < ng; j++) {
+        float dx = g[j][0] - o[0], dy = g[j][1] - o[1], up = o[2] - g[j][2];
+        if (dx * dx + dy * dy <= 16.0f * 16.0f && up > 24.0f && up <= 100.0f) return j;
+    }
+    return -1;
+}
+
 static void snap_to_glows(struct map *m, const uint8_t *ents, int len)
 {
     char *t = malloc((size_t)len + 1);
@@ -90,31 +112,63 @@ static void snap_to_glows(struct map *m, const uint8_t *ents, int len)
     }
     int moved = 0;
     for (int i = 0; i < m->nlights; i++) {
-        float *p = m->lights[i].pos, best = 24.0f * 24.0f;
-        int at = -1;
-        for (int j = 0; j < ng; j++) {
-            float dx = g[j][0] - p[0], dy = g[j][1] - p[1], dz = g[j][2] - p[2], d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best) best = d2, at = j;
-        }
-        if (at >= 0 && best > 1.0f) memcpy(p, g[at], sizeof g[at]), moved++;
+        struct bl_light *l = &m->lights[i];
+        int at = glow_of(g, ng, l->pos, l->spot, l->dir);
+        if (at >= 0) memcpy(l->pos, g[at], sizeof g[at]), moved++;
     }
     if (moved) fprintf(stderr, "[bsp] %d lights moved onto their lamp's glow\n", moved);
     free(g), free(t);
 }
 
-static struct map *load(const char *path)
+// The whole of a map's file, or NULL.
+static uint8_t *read_file(const char *path, long *size)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
-    long size = ftell(f);
+    long n = *size = ftell(f);
     fseek(f, 0, SEEK_SET);
-    uint8_t *d = size > 1032 ? malloc((size_t)size) : NULL;
-    if (!d || fread(d, 1, (size_t)size, f) != (size_t)size || memcmp(d, "VBSP", 4)) {
-        fclose(f), free(d);
-        return NULL;
-    }
+    uint8_t *d = n > 0 ? malloc((size_t)n) : NULL;
+    if (d && fread(d, 1, (size_t)n, f) != (size_t)n) free(d), d = NULL;
     fclose(f);
+    return d;
+}
+
+static pthread_mutex_t file_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { char path[1024]; uint8_t *data; long size; int holders; } files[2];  // two maps at most at a time
+
+const uint8_t *bl_map_file(const char *host_path, long *size)
+{
+    pthread_mutex_lock(&file_lock);
+    int at = -1;
+    for (int i = 0; i < 2 && (at < 0 || !files[at].data); i++)
+        if (files[i].data ? !strcmp(files[i].path, host_path) : at < 0) at = i;
+    uint8_t *d = at >= 0 ? files[at].data : NULL;
+    if (d) {
+        files[at].holders++, *size = files[at].size;
+    } else if ((d = read_file(host_path, size)) && at >= 0 && strlen(host_path) < sizeof files[at].path) {
+        strcpy(files[at].path, host_path);
+        files[at].data = d, files[at].size = *size, files[at].holders = 1;
+    }
+    pthread_mutex_unlock(&file_lock);
+    return d;
+}
+
+void bl_map_file_done(const uint8_t *data)
+{
+    pthread_mutex_lock(&file_lock);
+    int at = -1;
+    for (int i = 0; i < 2; i++)
+        if (data && files[i].data == data) at = i;
+    int last = at < 0 || !--files[at].holders;
+    if (last && at >= 0) files[at].data = NULL;
+    pthread_mutex_unlock(&file_lock);
+    if (last) free((void *)data);
+}
+
+static struct map *load(const char *path, const uint8_t *d, long size)
+{
+    if (size <= 1036 || memcmp(d, "VBSP", 4)) return NULL;
     struct map *m = calloc(1, sizeof *m);
     snprintf(m->path, sizeof m->path, "%s", path);
     const uint8_t *lump[64];
@@ -152,6 +206,7 @@ static struct map *load(const char *path)
     int n = len[15] / 88;
     m->lights = calloc((size_t)n + 1, sizeof *m->lights);
     m->light_cluster = calloc((size_t)n + 1, sizeof *m->light_cluster);
+    m->light_src = calloc((size_t)n + 1, sizeof *m->light_src);
     for (int i = 0; i < n; i++) {
         const uint8_t *p = lump[15] + 88 * i;
         int type = rd32(p + 40);
@@ -164,10 +219,11 @@ static struct map *load(const char *path)
         for (int k = 0; k < 3; k++) l->att[k] = rdf(p + 64 + 4 * k);
         if (l->att[0] <= 0 && l->att[1] <= 0 && l->att[2] <= 0) l->att[2] = 1;
         if (l->color[0] <= 0 && l->color[1] <= 0 && l->color[2] <= 0) continue;
+        l->fixture = 1;
+        m->light_src[m->nlights] = i;
         m->light_cluster[m->nlights++] = rd32(p + 36);
     }
     snap_to_glows(m, lump[0], len[0]);
-    free(d);
     fprintf(stderr, "[bsp] %s: %d lights, %d clusters\n",
             strrchr(path, '/') ? strrchr(path, '/') + 1 : path, m->nlights, m->nclusters);
     return m;
@@ -177,38 +233,67 @@ static struct map *load(const char *path)
 __attribute__((weak)) void bl_compass_note_map(const char *host_path);
 // The object shadows (metal_render.m) take the map's surfaces as casters, where linked in.
 __attribute__((weak)) void bl_shadow_note_map(const struct bl_bsp_world *w, const char *host_path);
+// The Unreal version's play mode (d3d9/ue_scene.c) takes its static props, where linked in.
+__attribute__((weak)) void ue_scene_note_map(const char *host_path);
+__attribute__((weak)) void ue_scene_note_world(const struct bl_bsp_world *w);
+// The traced room echo (d3d9/traced_audio.c) takes its surfaces, where linked in.
+__attribute__((weak)) void bl_audio_note_map(const struct bl_bsp_world *w, const char *host_path);
+
+static struct bl_bsp_world *world_load(const char *path, const uint8_t *d, long size, int props, char *err, int errlen);
 
 void bl_bsp_note_open(const char *host_path)
 {
     size_t n = strlen(host_path);
     if (n < 4 || strcasecmp(host_path + n - 4, ".bsp") || !strcasestr(host_path, "/maps/")) return;
     if (bl_compass_note_map) bl_compass_note_map(host_path);
+    if (ue_scene_note_map) ue_scene_note_map(host_path);
     pthread_mutex_lock(&lock);
     int same = map && !strcmp(map->path, host_path);
     pthread_mutex_unlock(&lock);
     if (same) return;
-    struct map *m = load(host_path);
-    if (!m) return;
+    long size = 0;
+    const uint8_t *file = bl_map_file(host_path, &size);
+    struct map *m = file ? load(host_path, file, size) : NULL;
+    if (!m) return bl_map_file_done(file);
     pthread_mutex_lock(&lock);
     struct map *old = map;
     map = m;
     pthread_mutex_unlock(&lock);
     free_map(old);
-    // Its surfaces too, for the lighting rebake (read and checked).
+    // Its surfaces too, for the lighting rebake (checked).
     char err[256], summary[1024];
-    struct bl_bsp_world *w = bl_bsp_world_load(host_path, err, sizeof err);
+    struct bl_bsp_world *w = world_load(host_path, file, size, 1, err, sizeof err);
+    int bad = 0;
     if (!w) {
         fprintf(stderr, "[bsp] surfaces not read: %s\n", err);
-        return;
+    } else {
+        bad = bl_bsp_world_check(w, summary, sizeof summary);
+        fprintf(stderr, "[bsp] %s%s\n", summary, bad ? " -- LAYOUT NOT AS EXPECTED" : "");
     }
-    int bad = bl_bsp_world_check(w, summary, sizeof summary);
-    fprintf(stderr, "[bsp] %s%s\n", summary, bad ? " -- LAYOUT NOT AS EXPECTED" : "");
-    if (bad) {
+    if (!w || bad) {
+        // No surfaces for this map. The renderer and the room echo still learn that the
+        // map changed, with an empty world and no path for the rebake, so nothing of the
+        // map before (its shadow casters, rain, window light, bake, probes, echo) stays.
         bl_bsp_world_free(w);
+        struct bl_bsp_world *none = calloc(1, sizeof *none);
+        if (!none) return bl_map_file_done(file);
+        if (bl_shadow_note_map) bl_shadow_note_map(none, host_path);
+        if (bl_audio_note_map) bl_audio_note_map(none, host_path);
+        bl_map_note(none, "");
+        bl_map_file_done(file);
         return;
     }
+    // Which lights are lamps you can see, now that what glows round them is read.
+    pthread_mutex_lock(&lock);
+    if (map == m)
+        for (int i = 0; i < m->nlights; i++)
+            if (m->light_src[i] < w->nlights) m->lights[i].fixture = w->lights[m->light_src[i]].fixture;
+    pthread_mutex_unlock(&lock);
     if (bl_shadow_note_map) bl_shadow_note_map(w, host_path);
+    if (ue_scene_note_world) ue_scene_note_world(w);
+    if (bl_audio_note_map) bl_audio_note_map(w, host_path);
     bl_map_note(w, host_path);
+    bl_map_file_done(file);
 }
 
 // For tools built without the renderer (tests/bsp_check): the surfaces are not kept.
@@ -334,34 +419,33 @@ int bl_bsp_lights(const float cam[3], struct bl_light *out, int max)
 // plus its direction times its distance. The lightmap is laid over the grid: across (s)
 // from corner 0 to corner 3, down (t) from corner 0 to corner 1, size + 1 luxels each way.
 
-static struct bl_bsp_world *world_load(const char *path, int props, char *err, int errlen);
+static struct bl_bsp_world *read_and_load(const char *path, int props, char *err, int errlen)
+{
+    long size = 0;
+    const uint8_t *d = bl_map_file(path, &size);
+    if (!d) {
+        snprintf(err, (size_t)errlen, "cannot read %s", path);
+        return NULL;
+    }
+    struct bl_bsp_world *w = world_load(path, d, size, props, err, errlen);
+    bl_map_file_done(d);
+    return w;
+}
 
 struct bl_bsp_world *bl_bsp_world_load(const char *path, char *err, int errlen)
 {
-    return world_load(path, 1, err, errlen);
+    return read_and_load(path, 1, err, errlen);
 }
 
 struct bl_bsp_world *bl_bsp_world_load_no_props(const char *path, char *err, int errlen)
 {
-    return world_load(path, 0, err, errlen);
+    return read_and_load(path, 0, err, errlen);
 }
 
-static struct bl_bsp_world *world_load(const char *path, int props, char *err, int errlen)
+static struct bl_bsp_world *world_load(const char *path, const uint8_t *d, long size, int props, char *err, int errlen)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        snprintf(err, (size_t)errlen, "cannot open %s", path);
-        return NULL;
-    }
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *d = size > 1036 ? malloc((size_t)size) : NULL;
-    int ok = d && fread(d, 1, (size_t)size, f) == (size_t)size;
-    fclose(f);
-    if (!ok || memcmp(d, "VBSP", 4) || rd32(d + 4) != 17) {
+    if (size <= 1036 || memcmp(d, "VBSP", 4) || rd32(d + 4) != 17) {
         snprintf(err, (size_t)errlen, "%s: not a version 17 VBSP", path);
-        free(d);
         return NULL;
     }
     const uint8_t *lump[64];
@@ -396,7 +480,7 @@ static struct bl_bsp_world *world_load(const char *path, int props, char *err, i
         for (int k = 0; k < 3; k++) t->reflectivity[k] = rdf(p + 4 * k);
         t->width = rd32(p + 16), t->height = rd32(p + 20);
         int s = rd32(p + 12);
-        if (s >= 0 && 4 * s + 4 <= len[44]) {
+        if (s >= 0 && s < len[44] / 4) {
             int ofs = rd32(lump[44] + 4 * s);
             if (ofs >= 0 && ofs < len[43])
                 snprintf(t->name, sizeof t->name, "%.*s", (int)strnlen((const char *)lump[43] + ofs, (size_t)(len[43] - ofs)),
@@ -410,16 +494,21 @@ static struct bl_bsp_world *world_load(const char *path, int props, char *err, i
     w->index = calloc((size_t)nsurf + 1, sizeof *w->index);
     for (int m = 0; m < w->nmodels; m++) {
         int first = rd32(lump[14] + 48 * m + 40), n = rd32(lump[14] + 48 * m + 44);
-        for (int i = first; i >= 0 && i < first + n && i < w->nfaces; i++) w->faces[i].model = m;
+        for (int i = first; i >= 0 && i < (long)first + n && i < w->nfaces; i++) w->faces[i].model = m;
     }
     // Brush entities stand where their entity's origin says ("model" "*N"); their faces
     // are in the model's own space.
     float (*mo)[3] = calloc((size_t)w->nmodels + 1, sizeof *mo);
+    float (*glows)[3] = NULL;  // the glow sprites (env_sprite, a glow material), for the lights' fixtures
+    int nglows = 0;
+    w->model_class = calloc((size_t)w->nmodels + 1, sizeof *w->model_class);
+    if (w->nmodels) snprintf(w->model_class[0], sizeof w->model_class[0], "worldspawn");
     for (const char *e = (const char *)lump[0], *end = e + len[0]; e < end;) {
         const char *open = memchr(e, '{', (size_t)(end - e)), *close = open ? memchr(open, '}', (size_t)(end - open)) : NULL;
         if (!close) break;
-        int model = -1;
+        int model = -1, glow = 0;
         float o[3] = {0};
+        char cls[32] = "";
         for (const char *k = open + 1; k < close;) {
             const char *q[4];
             int n = 0;
@@ -428,10 +517,14 @@ static struct bl_bsp_world *world_load(const char *path, int props, char *err, i
             if (n < 4) break;
             int kl = (int)(q[1] - q[0] - 1);
             if (kl == 5 && !memcmp(q[0] + 1, "model", 5) && q[2][1] == '*') model = atoi(q[2] + 2);
+            if (kl == 5 && !memcmp(q[0] + 1, "model", 5))
+                for (const char *c = q[2] + 1; c + 4 <= q[3]; c++) glow |= !strncasecmp(c, "glow", 4);
             if (kl == 6 && !memcmp(q[0] + 1, "origin", 6)) sscanf(q[2] + 1, "%f %f %f", &o[0], &o[1], &o[2]);
+            if (kl == 9 && !memcmp(q[0] + 1, "classname", 9)) snprintf(cls, sizeof cls, "%.*s", (int)(q[3] - q[2] - 1), q[2] + 1);
             k = q[3] + 1;
         }
-        if (model > 0 && model < w->nmodels) memcpy(mo[model], o, sizeof o);
+        if (model > 0 && model < w->nmodels) memcpy(mo[model], o, sizeof o), memcpy(w->model_class[model], cls, sizeof cls);
+        if (glow && !strcmp(cls, "env_sprite")) glows = realloc(glows, sizeof *glows * (size_t)(nglows + 1)), memcpy(glows[nglows++], o, sizeof o);
         e = close + 1;
     }
     for (int i = 0; i < w->nfaces; i++) {
@@ -446,7 +539,8 @@ static struct bl_bsp_world *world_load(const char *path, int props, char *err, i
         }
         int firstedge = rd32(p + 36), numedges = rd16(p + 40);
         fc->first = w->nindex;
-        for (int e = 0; e < numedges && firstedge >= 0 && firstedge + e < nsurf; e++) {
+        // w->index holds nsurf entries: faces whose edge ranges overlap (a damaged map) stop there.
+        for (int e = 0; e < numedges && firstedge >= 0 && firstedge + e < nsurf && w->nindex < nsurf; e++) {
             int se = rd32(lump[13] + 4 * (firstedge + e)), ed = se < 0 ? -se : se;
             if (ed >= nedges) continue;
             int v = (uint16_t)rd16(lump[12] + 4 * ed + (se < 0 ? 2 : 0));
@@ -507,7 +601,15 @@ static struct bl_bsp_world *world_load(const char *path, int props, char *err, i
         l->stopdot = rdf(p + 48), l->stopdot2 = rdf(p + 52), l->exponent = rdf(p + 56), l->radius = rdf(p + 60);
         for (int k = 0; k < 3; k++) l->att[k] = rdf(p + 64 + 4 * k);
         l->flags = rd32(p + 76), l->texinfo = rd32(p + 80), l->owner = rd32(p + 84);
+        for (int j = 0; j < nglows && !l->fixture; j++) {
+            float d2 = 0;
+            for (int k = 0; k < 3; k++) d2 += (glows[j][k] - l->origin[k]) * (glows[j][k] - l->origin[k]);
+            l->fixture = d2 < BL_FIXTURE_REACH * BL_FIXTURE_REACH ? 1 : 0;
+        }
+        int at = glow_of((const float (*)[3])glows, nglows, l->origin, l->type == 2, l->normal);
+        memcpy(l->bulb, at >= 0 ? glows[at] : l->origin, sizeof l->bulb);
     }
+    free(glows);
     // Mean colours before each face's samples, or not: whichever fills the lump exactly.
     long plain = 0, styles = 0;
     for (int i = 0; i < w->nfaces; i++)
@@ -520,8 +622,52 @@ static struct bl_bsp_world *world_load(const char *path, int props, char *err, i
     w->nsamples = len[8] / 4;
     w->lighting = malloc((size_t)len[8] + 4);
     memcpy(w->lighting, lump[8], (size_t)len[8]);
-    if (props) w->props = bl_props_load(path, d, size, w->props_err, sizeof w->props_err);
-    else snprintf(w->props_err, sizeof w->props_err, "not read (not needed)");
+    if (props) {
+        w->props = bl_props_load(path, d, size, w->props_err, sizeof w->props_err);
+        w->glow = bl_props_glow(path, d, size);
+        const char **names = calloc((size_t)w->ntexdata + 1, sizeof *names);
+        uint8_t *see = calloc((size_t)w->ntexdata + 1, 1);
+        char (*base)[128] = calloc((size_t)w->ntexdata + 1, sizeof *base);
+        for (int i = 0; i < w->ntexdata; i++) names[i] = w->texdata[i].name;
+        bl_materials_see_through(path, names, w->ntexdata, see, base);
+        for (int i = 0; i < w->ntexdata; i++) {
+            struct bl_bsp_texdata *t = &w->texdata[i];
+            t->see_through = see[i] & 1, t->glow = see[i] & 2 ? 1 : see[i] & 4 ? 2 : 0;
+            memcpy(t->texture, base[i], sizeof t->texture);
+            t->glow_texture = -1;
+            if (t->glow && t->texture[0] && w->glow) {
+                char name[160];
+                snprintf(name, sizeof name, "materials/%s", t->texture);
+                t->glow_texture = bl_glow_texture(w->glow, name);
+            }
+        }
+        free(names), free(see), free(base);
+        if (w->glow) bl_glow_read(w->glow, path);
+        // Lights by something that glows have a fixture too: the props' glowing parts, the
+        // world's glowing faces.
+        const float r2 = BL_FIXTURE_REACH * BL_FIXTURE_REACH;
+        for (int i = 0; i < w->nlights; i++) {
+            struct bl_bsp_worldlight *l = &w->lights[i];
+            for (int t = 0; w->glow && t < w->glow->ntris && !l->fixture; t++)
+                for (int c = 0; c < 3 && !l->fixture; c++) {
+                    const float *p = w->glow->tris[t][c];
+                    l->fixture = (p[0] - l->origin[0]) * (p[0] - l->origin[0]) + (p[1] - l->origin[1]) * (p[1] - l->origin[1]) +
+                                 (p[2] - l->origin[2]) * (p[2] - l->origin[2]) < r2 ? 2 : 0;
+                }
+            for (int f = 0; f < w->nfaces && !l->fixture; f++) {
+                const struct bl_bsp_face *fc = &w->faces[f];
+                if (fc->texinfo < 0) continue;
+                int td = w->texinfo[fc->texinfo].texdata;
+                if (td < 0 || td >= w->ntexdata || !w->texdata[td].glow) continue;
+                for (int c = 0; c < fc->count && !l->fixture; c++) {
+                    const float *v = w->verts[w->index[fc->first + c]];
+                    float d2 = 0;
+                    for (int k = 0; k < 3; k++) d2 += (v[k] + fc->origin[k] - l->origin[k]) * (v[k] + fc->origin[k] - l->origin[k]);
+                    l->fixture = d2 < r2 ? 3 : 0;
+                }
+            }
+        }
+    } else snprintf(w->props_err, sizeof w->props_err, "not read (not needed)");
     w->nplanes = nplanes, w->nnodes = len[5] / 32, w->nleaves = len[10] / 32;
     w->planes = calloc((size_t)w->nplanes + 1, sizeof *w->planes);
     w->nodes = calloc((size_t)w->nnodes + 1, sizeof *w->nodes);
@@ -534,7 +680,6 @@ static struct bl_bsp_world *world_load(const char *path, int props, char *err, i
         if (w->nodes[i][0] < 0 || w->nodes[i][0] >= w->nplanes) w->nodes[i][0] = 0;
     }
     for (int i = 0; i < w->nleaves; i++) w->leaves[i][0] = rd32(lump[10] + 32 * i), w->leaves[i][1] = rd16(lump[10] + 32 * i + 4);
-    free(d);
     return w;
 }
 
@@ -542,8 +687,9 @@ void bl_bsp_world_free(struct bl_bsp_world *w)
 {
     if (!w) return;
     free(w->verts), free(w->index), free(w->faces), free(w->texinfo), free(w->texdata), free(w->lights), free(w->lighting);
-    free(w->dverts);
+    free(w->dverts), free(w->model_class);
     bl_props_free(w->props);
+    bl_glow_free(w->glow);
     free(w->planes), free(w->nodes), free(w->leaves);
     free(w);
 }
@@ -576,6 +722,10 @@ int bl_bsp_world_check(const struct bl_bsp_world *w, char *buf, int len)
         const struct bl_bsp_face *f = &w->faces[i];
         disp += f->disp >= 0;
         if (f->lightofs < 0 || f->texinfo < 0) continue;
+        if (f->size[0] < 0 || f->size[1] < 0 || f->size[0] > 4096 || f->size[1] > 4096) {
+            bad_range++;
+            continue;
+        }
         int n = (f->size[0] + 1) * (f->size[1] + 1) * f->nstyles * (f->bumped ? 4 : 1);
         // The mean colours (one per style) come just before the samples, in some maps.
         int before = w->means ? f->nstyles : 0;

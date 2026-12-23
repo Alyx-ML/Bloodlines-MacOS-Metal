@@ -21,3 +21,51 @@ int bl_wide_to_cp1252(uint16_t c)
         if (cp1252_high[i] == c) return 0x80 + i;
     return -1;
 }
+
+// File names: Windows' are code page 1252 bytes, the Mac's are UTF-8 (bl_kernel32.c).
+// Both return 0 when the result does not fit.
+int bl_cp1252_to_utf8(const char *in, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (const uint8_t *s = (const uint8_t *)in; *s; s++) {
+        uint16_t c = bl_cp1252_to_wide(*s);
+        size_t need = c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+        if (n + need >= cap) return 0;
+        if (c < 0x80) {
+            out[n++] = (char)c;
+        } else if (c < 0x800) {
+            out[n++] = (char)(0xC0 | c >> 6), out[n++] = (char)(0x80 | (c & 0x3F));
+        } else {
+            out[n++] = (char)(0xE0 | c >> 12), out[n++] = (char)(0x80 | (c >> 6 & 0x3F)), out[n++] = (char)(0x80 | (c & 0x3F));
+        }
+    }
+    if (n >= cap) return 0;
+    out[n] = 0;
+    return 1;
+}
+
+// Also 0 when the text is not UTF-8 or holds a character code page 1252 has no byte for.
+int bl_utf8_to_cp1252(const char *in, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (const uint8_t *s = (const uint8_t *)in; *s;) {
+        uint32_t c;
+        int more;
+        if (*s < 0x80) c = *s, more = 0;
+        else if ((*s & 0xE0) == 0xC0) c = *s & 0x1F, more = 1;
+        else if ((*s & 0xF0) == 0xE0) c = *s & 0x0F, more = 2;
+        else return 0;  // beyond U+FFFF, or not a first byte
+        s++;
+        for (int i = 0; i < more; i++, s++) {
+            if ((*s & 0xC0) != 0x80) return 0;
+            c = c << 6 | (*s & 0x3F);
+        }
+        if ((more == 1 && c < 0x80) || (more == 2 && c < 0x800)) return 0;  // overlong
+        int b = bl_wide_to_cp1252((uint16_t)c);
+        if (b < 0 || n + 1 >= cap) return 0;
+        out[n++] = (char)b;
+    }
+    if (n >= cap) return 0;
+    out[n] = 0;
+    return 1;
+}

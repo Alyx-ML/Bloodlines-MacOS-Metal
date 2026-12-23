@@ -263,7 +263,7 @@ uint32_t bl_IDirectSound_CreateSoundBuffer_c(uint32_t self, uint32_t desc, uint3
         // 22.05 kHz 8-bit stereo until SetFormat, as on Windows.
         b0.channels = 2, b0.bits = 8, b0.align = 2, b0.rate = 22050;
         bytes = PRIMARY_BYTES;
-    } else if (!wfx || !set_format(&b0, wfx) || bytes < 4 || bytes > 0x10000000) {
+    } else if (!wfx || !set_format(&b0, wfx) || bytes < 4 || bytes > 0x10000000 || !b0.align || bytes < b0.align) {
         G32(out) = 0;
         TRACE("CreateSoundBuffer: bad format or size %u\n", bytes);
         return DSERR_BADFORMAT;

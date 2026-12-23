@@ -105,6 +105,10 @@ Console Pause Fix 1.1.0 (Unofficial Patch's loader plugin), with `runtime/bl_con
   `global_aliases.manual.sci` names the pause state read (`0x2003C190`), the MP3 mixer's
   GetOutputData (`0x20139C80`), the MP3 source's sample rate (`0x20137970`) and a channel's
   sample position (`0x201383E0`).
+- Traced room echo, with `runtime/d3d9/traced_audio.c`: `0x2012F310` `DSP_Process` goes
+  through `bl_engine_DspProcess`, which gets the room effect's handle (`0x21315EE4`) and
+  `dsp_on`'s ConVar (`0x2132ADF4`) pushed; the room effect becomes Steam Audio's traced echo,
+  the rest go to the original (`engine_DspProcessOrig`).
 
 ## shaderapidx9
 - `0x2A026250` the texture memory estimate (481 bytes), replaced by

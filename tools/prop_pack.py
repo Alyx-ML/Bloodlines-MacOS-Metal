@@ -98,9 +98,12 @@ def main():
             if os.path.basename(rel) != stem:
                 continue
             model = "models/" + rel.replace(os.sep, "/") + ".mdl"
+            recipe = os.path.join(HERE, "props", stem + ".json")
+            recipe = json.load(open(recipe)) if os.path.exists(recipe) else {}
             try:
                 m = mdl_extract.parse(tex_extract.read(args.game, idx, model),
-                                      tex_extract.read(args.game, idx, model[:-4] + ".dx80.vtx"))
+                                      tex_extract.read(args.game, idx, model[:-4] + ".dx80.vtx"),
+                                      recipe.get("jointed", False))
                 v, vt, vn, groups = read_remodel(os.path.join(d, fn))
                 mats = [me["material"] for me in m["meshes"]]
                 lines = []
@@ -120,9 +123,8 @@ def main():
                     print(f"{model} mesh {k} ({me['material']}): {len(me['tris'])} triangles -> {nt}")
                 write_file(os.path.join(out, rel, "keys"), "".join(lines))
                 # relief remodels' lighting is smoothed when drawn (prop_remodel.c)
-                recipe = os.path.join(HERE, "props", stem + ".json")
                 smooth = os.path.join(out, rel, "smooth")
-                if os.path.exists(recipe) and json.load(open(recipe)).get("method") == "relief":
+                if recipe.get("method") == "relief":
                     write_file(smooth, "")
                 elif os.path.exists(smooth):
                     os.remove(smooth)

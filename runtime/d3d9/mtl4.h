@@ -18,6 +18,8 @@ void mtl4_untracked(id<MTLTexture> t);
 void mtl4_before_commit(void);
 // After each frame: drops what has not been used for a while.
 void mtl4_end_frame(unsigned long frame);
+// Another map opens: for the next frames, what is not used is dropped much sooner.
+void mtl4_drop_unused(void);
 
 __attribute__((objc_direct_members))
 @interface BLRender : NSObject
@@ -56,6 +58,12 @@ __attribute__((objc_direct_members))
 - (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i;
 - (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i;
 - (void)setBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i;
+// A ray tracing scene, at a buffer index.
+- (void)setAccelerationStructure:(id<MTLAccelerationStructure>)a atIndex:(NSUInteger)i;
+// Builds a ray tracing scene (its geometry's buffers must be tracked by the caller).
+- (void)buildAccelerationStructure:(id<MTLAccelerationStructure>)a
+                        descriptor:(MTL4AccelerationStructureDescriptor *)d
+                           scratch:(id<MTLBuffer>)scratch;
 - (void)dispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)threads;
 // With no barrier before it, so it runs alongside the dispatches before: for work that
 // reads nothing the encoder's earlier commands write (later commands still wait for it).
@@ -72,7 +80,7 @@ destinationBytesPerImage:(NSUInteger)image;
 - (void)endEncoding;
 @end
 
-// Work off the frame (the lighting rebake, the light probes) on its own Metal 4 queue:
+// Work off the frame (the lighting rebake) on its own Metal 4 queue:
 // what it keeps stays resident while the job lives, one argument table serves every
 // stage, and each command buffer is committed and waited for.
 __attribute__((objc_direct_members))

@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """A prop's model from the game as an OBJ with its textures, for remodelling (Blender).
 
-    python3 tools/mdl_extract.py models/scenery/furniture/barstool/barstool.mdl [--out DIR] [--game DIR]
+    python3 tools/mdl_extract.py models/scenery/furniture/barstool/barstool.mdl [--out DIR] [--game DIR] [--jointed]
 
 Writes <out>/<model name>/<model>.obj and .mtl, and each material's texture as a PNG
 (the game's own, decoded), in the model's own space and units, with its UV layout as it
 is: a remodel that keeps the UVs takes the same texture, upscaled or not.
 
 The format is Bloodlines' MDL version 2531 (Source's 2003 layout with 128-byte names and
-the vertices in the .mdl) and its .dx80.vtx (version 107). Only rigid props: models with
-one bone, whose vertices are already where they are drawn.
+the vertices in the .mdl) and its .dx80.vtx (version 107). Rigid props: models with one
+bone, whose vertices are already where they are drawn. With --jointed, models with moving
+parts too (a padlock's shackle), in their resting pose: the renderer ties each point of a
+remodel to the bones of the nearest point of the original (prop_remodel.c).
   .mdl: name at 12; textures at 0x124 (count, offset), skins at 0x13c, body parts at 0x140.
         A model is 128-byte name, type, radius, mesh count and offset, vertex count and
         offset (one model per body part only: the size of the model record is not known); a vertex is 12 bytes of bone weights, position, normal, UV (44 bytes),
@@ -20,6 +22,14 @@ one bone, whose vertices are already where they are drawn.
         the offsets of its vertices and its triangle list. With flag 0x10 the vertices
         are u16 numbers within the mesh; with 0x08 they are 12-byte records with the
         number at 10 (found in the game's files: every one-piece prop fits one of these).
+        A strip (16 bytes, from the strip group's third offset): u16 index count and
+        start, vertex count and start, 2 bytes, u16 bone count, i32 offset (from it) of
+        its bones (u16 slot, u16 model bone). The game draws each strip on its own, its
+        bones loaded in those slots (tools/bodies/export_game_mesh.py).
+  Bones: count at 240, 160 bytes each from the offset at 244: name offset (from it), parent
+        (-1 for a root), and the matrix from the model's pose to the bone (3 rows of 4
+        floats) at 88. A 44-byte vertex's first 12 bytes are 3 weights (u8, of 255), a byte
+        and 3 bones (i16).
 """
 import argparse
 import os
@@ -106,25 +116,30 @@ def packed(mdl, mo, verto, nvert, size):
     return out
 
 
-def parse(mdl, vtx):
+def parse(mdl, vtx, jointed=False, lods=False):
     if mdl[:4] != b"IDST" or struct.unpack_from("<i", mdl, 4)[0] != 2531:
         raise Refused("not a Bloodlines MDL (IDST version 2531)")
     if struct.unpack_from("<i", vtx, 0)[0] != 107:
         raise Refused("not a Bloodlines VTX (version 107)")
     nbones = struct.unpack_from("<i", mdl, 240)[0]
-    if nbones != 1:
-        raise Refused(f"{nbones} bones: only rigid props")
+    if nbones != 1 and not jointed:
+        raise Refused(f"{nbones} bones: only rigid props (--jointed for moving parts)")
     ntex, texo = struct.unpack_from("<ii", mdl, 292)
     textures = [cstr(mdl, texo + i * 20 + struct.unpack_from("<i", mdl, texo + i * 20)[0]) for i in range(ntex)]
     ncd, cdo = struct.unpack_from("<ii", mdl, 300)
     cd = [cstr(mdl, struct.unpack_from("<i", mdl, cdo + i * 4)[0]) for i in range(ncd)]
     nref, nfam, skino = struct.unpack_from("<iii", mdl, 308)
-    skin = struct.unpack_from(f"<{nref}h", mdl, skino)  # skin family 0
+    skinref = struct.unpack_from(f"<{nref}h", mdl, skino)  # skin family 0
     nbp, bpo = struct.unpack_from("<ii", mdl, 320)
     vbp_n, vbp_o = struct.unpack_from("<ii", vtx, 28)
     if nbp != vbp_n:
         raise Refused("the .mdl and .vtx disagree on body parts")
-    verts, meshes = [], []
+    verts, meshes, skin = [], [], []
+    nb, bo = struct.unpack_from("<ii", mdl, 240)
+    bones = [dict(name=cstr(mdl, bo + i * 160 + struct.unpack_from("<i", mdl, bo + i * 160)[0]),
+                  parent=struct.unpack_from("<i", mdl, bo + i * 160 + 4)[0],
+                  pose_to_bone=[list(struct.unpack_from("<4f", mdl, bo + i * 160 + 88 + 16 * r)) for r in range(3)])
+             for i in range(nb)]
     for b in range(nbp):
         b_o, vb_o = bpo + b * 16, vbp_o + b * 8
         nmod, base, modo = struct.unpack_from("<iii", mdl, b_o + 4)
@@ -138,25 +153,34 @@ def parse(mdl, vtx):
             kind = struct.unpack_from("<i", mdl, mo + 156)[0]  # 0 floats, 1 and up packed
             if kind >= 1:
                 verts += packed(mdl, mo, verto, nvert, 12 if kind == 1 else 8)
+                skin += [((1.0, 0.0, 0.0), (0, 0, 0))] * nvert
             else:
                 if mo + verto + nvert * 44 > len(mdl):
                     raise Refused("vertices run past the end of the file: not the 44-byte layout")
                 verts += [struct.unpack_from("<3f3f2f", mdl, mo + verto + i * 44 + 12) for i in range(nvert)]
+                for i in range(nvert):
+                    w, b = struct.unpack_from("<3B", mdl, mo + verto + i * 44), struct.unpack_from("<3h", mdl, mo + verto + i * 44 + 4)
+                    t = sum(w) or 255
+                    skin.append((tuple(x / t for x in w), tuple(max(0, min(nb - 1, x)) for x in b)))
             nlod, lodo = struct.unpack_from("<ii", vtx, vmo)
-            lod = vmo + lodo  # LOD 0
-            vnmesh, vmesho = struct.unpack_from("<ii", vtx, lod)
-            if vnmesh != nmesh:
-                raise Refused("the .mdl and .vtx disagree on meshes")
-            for k in range(nmesh):
+            base = len(meshes)
+            # LOD 0 for the triangles; with lods, the other levels' strips too (the game
+            # draws a simpler level further away), each strip marked with its level.
+            for lv, k in [(lv, k) for lv in range(nlod if lods else 1) for k in range(nmesh)]:
+                lod = vmo + lodo + 12 * lv
+                vnmesh, vmesho = struct.unpack_from("<ii", vtx, lod)
+                if vnmesh != nmesh:
+                    raise Refused("the .mdl and .vtx disagree on meshes")
                 me = mo + mesho + k * 60
                 mat, _, mnv, mfirst = struct.unpack_from("<iiii", mdl, me)
                 vm = lod + vmesho + k * 8
                 ngroups, go = struct.unpack_from("<ii", vtx, vm)
-                tris, draw, drawn = [], [], []
+                ngroups &= 0xFFFF  # the high half is something else (set on characters' meshes)
+                tris, draw, drawn, strips = [], [], [], []
                 for g in range(ngroups):
                     sg = vm + go + g * 20
-                    gnv, gni, _, flags, _ = struct.unpack_from("<HHHBB", vtx, sg)
-                    gvo, gio, _ = struct.unpack_from("<iii", vtx, sg + 8)
+                    gnv, gni, gns, flags, _ = struct.unpack_from("<HHHBB", vtx, sg)
+                    gvo, gio, gso = struct.unpack_from("<iii", vtx, sg + 8)
                     if flags & 0x10:  # the vertices as u16 numbers within the mesh
                         ids = struct.unpack_from(f"<{gnv}H", vtx, sg + gvo)
                     elif flags & 0x08:  # 12-byte records, the number at 10
@@ -166,12 +190,22 @@ def parse(mdl, vtx):
                     if any(i >= mnv for i in ids):
                         raise Refused("a strip group names a vertex past its mesh")
                     idx = struct.unpack_from(f"<{gni}H", vtx, sg + gio)
+                    # Each strip: its indices (within the group), its bones by slot, as drawn.
+                    for st in range(gns):
+                        a = sg + gso + st * 16
+                        snidx, sioff, _, _, _, _, snb, sbo = struct.unpack_from("<HHHHBBHi", vtx, a)
+                        strips.append(dict(group=g, flags=flags, lod=lv, idx=idx[sioff:sioff + snidx],
+                                           verts=[first + mfirst + i for i in ids],
+                                           slots=dict(struct.unpack_from("<HH", vtx, a + sbo + j * 4) for j in range(snb))))
                     tris += [tuple(first + mfirst + ids[i] for i in idx[t:t + 3]) for t in range(0, gni - 2, 3)]
                     # as the game draws it: indices into the group's vertices, in order
                     draw += [len(drawn) + i for i in idx]
                     drawn += [first + mfirst + i for i in ids]
-                meshes.append(dict(material=textures[skin[mat]], tris=tris, draw=draw, drawn=drawn))
-    return dict(name=cstr(mdl, 12), textures=textures, cd=cd, verts=verts, meshes=meshes)
+                if lv:
+                    meshes[base + k]["strips"] += strips
+                else:
+                    meshes.append(dict(material=textures[skinref[mat]], tris=tris, draw=draw, drawn=drawn, strips=strips))
+    return dict(name=cstr(mdl, 12), textures=textures, cd=cd, verts=verts, meshes=meshes, bones=bones, skin=skin)
 
 
 def normals(m):
@@ -184,6 +218,7 @@ def main():
     ap.add_argument("model")
     ap.add_argument("--game", default=os.path.abspath(os.path.join(HERE, "..", "..")))
     ap.add_argument("--out", default=os.path.join(HERE, "..", "build", "props"))
+    ap.add_argument("--jointed", action="store_true", help="also models with moving parts, in their resting pose")
     args = ap.parse_args()
     global GAME
     GAME = args.game
@@ -194,7 +229,7 @@ def main():
         print(f"{name}: .mdl or .dx80.vtx not found", file=sys.stderr)
         return 1
     try:
-        m = parse(mdl, vtx)
+        m = parse(mdl, vtx, args.jointed)
     except Refused as e:
         print(f"{name}: {e}", file=sys.stderr)
         return 1

@@ -149,6 +149,7 @@ int char_remodel(const struct prop_in *in, const struct bl_body_mesh *m, const c
         high = in->idx[i] > high ? in->idx[i] : high;
     }
 
+    if (!in->ntris) REFUSE("a draw without triangles\n");
     // The draw's vertices, and each anchor's nearest of them.
     uint32_t *dv = malloc(sizeof *dv * (in->ntris * 3 + 1)), nd = 0;
     uint8_t *seen = calloc(high + 1, 1);

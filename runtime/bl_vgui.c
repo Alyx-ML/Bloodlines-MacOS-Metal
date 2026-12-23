@@ -46,8 +46,9 @@ void bl_vgui_GetCursorLine_c(_cpu *cpu)
 // effects as check boxes in three headed columns: "Lighting" (Global Illumination, Bounced
 // Light, Ambient Occlusion, Volumetric Light, Night Mist), "Camera" (Bloom, Eye Adaptation,
 // Sharpening, Lens Glare, Depth of Field, Motion Blur) and "Surfaces & Characters" (Reflections, Skin Scattering, Smooth
-// Characters, Skin Detail, Rain Effects, Full-Size Textures). The renderer's shadows are not a box: they are "Enhanced", a fifth choice
-// in the Visual tab's Shadows drop-down, after "Soft".
+// Characters, Skin Detail, Rain Effects, Full-Size Textures, Surface Depth). The renderer's shadows are not a box: they are "Enhanced", a fifth choice
+// in the Visual tab's Shadows drop-down, after "Soft", and "Raytraced" after it (Enhanced's
+// with the lamps' light and shadows traced each frame, metal_render.m's live lamps).
 // Like the Visual tab's settings they take effect as soon as they are clicked:
 // bl_vgui_poll, once a frame, passes a change to the renderer, which saves it
 // (bl_effect_enabled, bl_effect_set in metal_render.m).
@@ -82,6 +83,9 @@ int bl_effect_enabled(int effect);
 void bl_effect_set(int effect, int on);
 int bl_upscaler_get(int which);
 int bl_upscaler_set(int which, int value);  // 0: refused (FSR 4 that cannot run here)
+int bl_upscaler_built(int value);
+int bl_upscaler_fits(uint32_t width, uint32_t height);
+const char *bl_upscaler_refused(void);
 int bl_render_live_mode(uint32_t width, uint32_t height);
 int bl_display_mode_get(void);
 void bl_display_mode_set(int mode);
@@ -93,22 +97,25 @@ int bl_camera_body(void);
 void bl_camera_body_set(int on);
 void bl_render_output_size(uint32_t *width, uint32_t *height);
 
-// In the order of the renderer's effects (BL_EFFECT_* in metal_render.m). Shadows and the
-// quest compass have no box here (SHADOWS_EFFECT and COMPASS_EFFECT, below).
+// In the order of the renderer's effects (BL_EFFECT_* in metal_render.m). Shadows, their
+// Raytraced choice and the quest compass have no box here (SHADOWS_EFFECT, RTSHADOWS_EFFECT
+// and COMPASS_EFFECT, below).
 static const char *const box_names[] = { "AmbientOcclusion", "Reflections", "HDR", "VolumetricLight",
                                          "SkinScattering", "Shadows", "Bloom", "EyeAdaptation",
                                          "BouncedLight", "GlobalIllumination", "SmoothCharacters",
                                          "SharpenAfterAA", "SkinDetail", "QuestCompass", "RainEffects",
                                          "LensGlare", "DepthOfField", "MotionBlur", "NightMist",
-                                         "FrameGeneration", "MetalHUD", "RebakedLighting", "FullSizeTextures" };
+                                         "FrameGeneration", "MetalHUD", "RebakedLighting", "FullSizeTextures",
+                                         "SurfaceDepth", "RaytracedShadows", "RaytracedReflections" };
 static const char *const box_texts[] = { "Ambient Occlusion", "Reflections", "HDR", "Volumetric Light",
                                          "Skin Scattering", "Shadows", "Bloom", "Eye Adaptation",
                                          "Bounced Light", "Global Illumination", "Smooth Characters",
                                          "Sharpening", "Skin Detail", "Quest compass", "Rain Effects",
                                          "Lens Glare", "Depth of Field", "Motion Blur", "Night Mist",
                                          "Frame Generation", "Metal HUD", "Rebaked Lighting",
-                                         "Full-Size Textures" };
-#define NBOXES 23
+                                         "Full-Size Textures", "Surface Depth", "Raytraced Shadows",
+                                         "Raytraced Reflections" };
+#define NBOXES 26
 static uint32_t box_page, enhanced_page, boxes[NBOXES];
 // The Gameplay tab gets one more: the quest compass (bl_compass.c), the renderer's setting
 // after the Enhanced tab's (BL_EFFECT_COMPASS), under the tab's "Damage floaters" box.
@@ -143,7 +150,7 @@ static uint32_t vcall(void *cpu, uint32_t self, uint32_t slot, int nargs, const 
 // Places in optionssubvisual.res units (scaled to the screen like the Visual tab, where
 // "Combat effects" is at 336,160 and 28 tall; the page runs from about -120 to 935
 // across and -15 to 300 down): three columns 300 apart around the page's middle, each a
-// heading and its boxes 40 apart (six in each). x, y.
+// heading and its boxes 40 apart (seven in the first and last, six in the middle). x, y.
 // Frame Generation, HDR and the Metal HUD are on the Video tab instead, under the
 // upscaling drop-downs (VIDEO_BOX).
 #define COLUMN_W 290
@@ -155,7 +162,8 @@ static const int box_place[NBOXES][2] = { { -24, 165 }, { 576, 85 },  { 0, 0 }, 
                                            { -24, 125 }, { -24, 85 },  { 576, 165 }, { 276, 165 },
                                            { 576, 205 }, { 0, 0 },     { 576, 245 }, { 276, 205 },
                                            { 276, 245 }, { 276, 285 }, { -24, 245 }, { 0, 0 },
-                                           { 0, 0 },     { -24, 285 }, { 576, 285 } };
+                                           { 0, 0 },     { -24, 285 }, { 576, 285 }, { 576, 325 },
+                                           { 0, 0 },     { -24, 325 } };
 #define FRAMEGEN_EFFECT 19
 #define HDR_EFFECT 2
 #define METAL_HUD_EFFECT 20
@@ -164,25 +172,31 @@ static const int box_place[NBOXES][2] = { { -24, 165 }, { 576, 85 },  { 0, 0 }, 
 // The Shadows drop-down (the Visual page's +0x80) is a CCvarLabeledComboBox: +0x58 its
 // ComboBox, +0x6c its item count, +0x7c the cvar's value at the last reset; AddItem(text,
 // command) at vtable +0x1b8, ActivateItem(index) at +0x1bc. Picking an item runs its
-// command (OnTextChanged, 0x10010320). "Enhanced" runs Soft's command, cl_v_shadows 3, and
-// the renderer's shadows follow the box's text (bl_vgui_poll). It is added only after
-// "Soft", which the game leaves out below DirectX 8.1.
+// command (OnTextChanged, 0x10010320). "Enhanced" and "Raytraced" run Soft's command,
+// cl_v_shadows 3, and the renderer's shadows follow the box's text (bl_vgui_poll). They are
+// added only after "Soft", which the game leaves out below DirectX 8.1.
 #define SHADOWS_EFFECT 5
+#define RTSHADOWS_EFFECT 24
 #define ENHANCED_TEXT "Enhanced"
+#define RAYTRACED_TEXT "Raytraced"
 static uint32_t shadow_combo;
 
 static void add_enhanced_shadows(void *cpu, uint32_t combo)
 {
-    static uint32_t text, command;
-    if (!text) text = bl_guest_strdup(ENHANCED_TEXT), command = bl_guest_strdup("cl_v_shadows 3");
+    static uint32_t text, rt_text, command;
+    if (!text)
+        text = bl_guest_strdup(ENHANCED_TEXT), rt_text = bl_guest_strdup(RAYTRACED_TEXT),
+        command = bl_guest_strdup("cl_v_shadows 3");
     uint32_t n = field(combo, 0x6c);
     if (n != 4) return;
-    uint32_t a[2] = { text, command };
+    uint32_t a[2] = { text, command }, b[2] = { rt_text, command };
     vcall(cpu, combo, 0x1b8, 2, a);
+    vcall(cpu, combo, 0x1b8, 2, b);
     shadow_combo = combo;
-    // The setting shows as Enhanced only with Soft shadows. Opening the page changes
-    // nothing: only the player's pick does (bl_vgui_poll).
-    if (field(combo, 0x7c) == 3 && bl_effect_enabled(SHADOWS_EFFECT)) vcall(cpu, combo, 0x1bc, 1, &n);
+    // The setting shows as Enhanced or Raytraced only with Soft shadows. Opening the page
+    // changes nothing: only the player's pick does (bl_vgui_poll).
+    uint32_t pick = n + (bl_effect_enabled(RTSHADOWS_EFFECT) != 0);
+    if (field(combo, 0x7c) == 3 && bl_effect_enabled(SHADOWS_EFFECT)) vcall(cpu, combo, 0x1bc, 1, &pick);
 }
 
 // Drop-downs of the renderer's settings, on the Video tab under Resolution: Display Mode
@@ -196,28 +210,40 @@ enum { UPSCALER_COMBO, QUALITY_COMBO, DISPLAY_COMBO, NCOMBOS };
 static const char *const combo_names[NCOMBOS] = { "Upscaler", "UpscalingQuality", "DisplayMode" };
 static const char *const combo_labels[NCOMBOS] = { "Upscaler", "Upscaling Quality", "Display Mode" };
 static const char *const combo_items[NCOMBOS][5] = {
-    { "None", "MetalFX", "FSR 4" },
+    { "None", "MetalFX", "FSR 4", "MTSR" },
     { "Ultra Performance (33%)", "Performance (50%)", "Balanced (59%)", "Quality (67%)", "Native" },
     { "Windowed", "Borderless", "Fullscreen" } };
-static const int combo_count[NCOMBOS] = { 3, 5, 3 };
+static const int combo_count[NCOMBOS] = { 4, 5, 3 };
 static uint32_t video_page, combos[NCOMBOS];
 
-// The items' order to the renderer's: None first (the renderer's 2: MetalFX at full size,
-// for its anti-aliasing alone), then MetalFX (0) and FSR 4 (1); the qualities run low to
-// high like the game's other settings (the renderer's from native down).
+// The items' order to the renderer's: None first (the renderer's 2: AMD's FSR 3 at full size,
+// for its anti-aliasing alone), then MetalFX (0), FSR 4 (1) and MTSR (3); the qualities run
+// low to high like the game's other settings (the renderer's from native down).
 #define UPSCALER_NONE 2
+static const int upscaler_of_item[4] = { UPSCALER_NONE, 0, 1, 3 };
 static int combo_get(int i)
 {
     if (i == DISPLAY_COMBO) return bl_display_mode_get();
     if (i == QUALITY_COMBO) return 4 - bl_upscaler_get(1);
     int u = bl_upscaler_get(0);
-    return u == UPSCALER_NONE ? 0 : u + 1;
+    for (int item = 0; item < 4; item++)
+        if (upscaler_of_item[item] == u) return item;
+    return 0;
+}
+// An upscaler this build was made without is not listed; combo_place is an item's place
+// among those that are (what ActivateItem takes).
+static int combo_listed(int i, int item) { return i != UPSCALER_COMBO || bl_upscaler_built(upscaler_of_item[item]); }
+static uint32_t combo_place(int i, int item)
+{
+    uint32_t place = 0;
+    for (int j = 0; j < item; j++) place += combo_listed(i, j) != 0;
+    return combo_listed(i, item) ? place : 0;
 }
 static int combo_set(int i, int item)
 {
     if (i == DISPLAY_COMBO) return bl_display_mode_set(item), 1;
     if (i == QUALITY_COMBO) return bl_upscaler_set(1, 4 - item);
-    return bl_upscaler_set(0, item ? item - 1 : UPSCALER_NONE);
+    return item >= 0 && item < 4 && bl_upscaler_set(0, upscaler_of_item[item]);
 }
 
 // Drop-down `i` on `page`, at x, y with the size of `like`, the game's drop-down it goes under.
@@ -242,6 +268,7 @@ static void make_combo(void *cpu, uint32_t page, int i, uint32_t like, uint32_t 
     uint32_t a[3] = { page, names[i], labels[i] };
     call_this(cpu, GameUI_LabeledCombo_ctor, combo, 3, a);
     for (int j = 0; j < combo_count[i]; j++) {
+        if (!combo_listed(i, j)) continue;
         uint32_t b[2] = { items[i][j], empty };
         vcall(cpu, combo, 0x1b8, 2, b);
     }
@@ -250,7 +277,7 @@ static void make_combo(void *cpu, uint32_t page, int i, uint32_t like, uint32_t 
     uint32_t at[2] = { pos[0], pos[1] + below };
     call_this(cpu, GameUI_Panel_SetPos, combo, 2, at);
     call_this(cpu, GameUI_Panel_SetSize, combo, 2, sz);
-    uint32_t pick = (uint32_t)combo_get(i);
+    uint32_t pick = combo_place(i, combo_get(i));
     vcall(cpu, combo, 0x1bc, 1, &pick);
     combos[i] = combo;
 }
@@ -293,7 +320,7 @@ static void make_boxes(void *cpu, uint32_t page)
         res_pos[0] = field(out, 0), res_pos[1] = field(out, 4);
     }
     for (int i = 0; i < NBOXES; i++) {
-        if (i == SHADOWS_EFFECT || i == COMPASS_EFFECT || (VIDEO_BOX(i) && !res)) continue;
+        if (i == SHADOWS_EFFECT || i == RTSHADOWS_EFFECT || i == COMPASS_EFFECT || (VIDEO_BOX(i) && !res)) continue;
         uint32_t size = 0xfc;
         uint32_t box = bl_call_guest(cpu, bl_h2g(GameUI_operator_new), BL_CDECL, 0, 1, &size);
         if (!box) return;
@@ -398,6 +425,19 @@ void bl_vgui_AddPage_c(_cpu *cpu)
     LOG_ONCE_VGUI("[vgui] options: Enhanced tab added\n");
 }
 
+static uint32_t notifier;  // where GameUI keeps the object that shows its "Please note" box (0x1006C348)
+
+// The game's own "Please note" box, with `text` (kept: the same few are shown again).
+static void notice(void *cpu, const char *text)
+{
+    static struct { const char *text; uint32_t guest; } known[8];
+    if (!notifier || !field(notifier, 0)) return;
+    int i = 0;
+    while (i < 7 && known[i].text && known[i].text != text) i++;
+    if (known[i].text != text) known[i].text = text, known[i].guest = bl_guest_strdup(text);
+    vcall(cpu, field(notifier, 0), 0x58, 1, &known[i].guest);
+}
+
 // A resolution applied without starting the game again (bl_render_live_mode in
 // metal_render.m). The Video tab's ApplyChanges (0x1001b7c0, ecx = the page) parses the
 // chosen mode into +0x10c (width, height, depth) and, when it differs from the current
@@ -416,9 +456,40 @@ static void video_current(uint32_t page)
     if (w && h) *(uint32_t *)bl_g2h(page + 0x7c) = w, *(uint32_t *)bl_g2h(page + 0x80) = h;
 }
 
-void bl_vgui_VideoApply(_cpu *cpu) { video_current(ecx); }
+// A resolution the chosen upscaler cannot draw (FSR 4 has a largest size) is refused here,
+// before the game reads the drop-down and saves it: the drop-down gets the current size's
+// text back, so the game finds nothing changed, and the player is told why.
+static void refuse_too_large(void *cpu, uint32_t page)
+{
+    uint32_t combo = field(page, 0x1a0), box = combo ? field(combo, 0x58) : 0;
+    if (!box) return;
+    char text[64];
+    int n = (int)field(box, 0x58), w, h, end = 0;
+    if (n <= 0 || n >= (int)sizeof text) return;
+    memcpy(text, bl_g2h(field(box, 0x60)), (size_t)n), text[n] = 0;
+    if (sscanf(text, "%d x %d%n", &w, &h, &end) != 2 || w <= 0 || h <= 0 || bl_upscaler_fits((uint32_t)w, (uint32_t)h)) return;
+    static uint32_t back;
+    if (!back) back = bl_guest_malloc(sizeof text + 32);
+    snprintf(bl_g2h(back), sizeof text + 32, "%u x %u%s", field(page, 0x7c), field(page, 0x80), text + end);
+    vcall(cpu, box, 0x1ac, 1, &back);  // SetText
+    fprintf(stderr, "[vgui] resolution %d x %d not taken: more than FSR 4 can draw\n", w, h);
+    notice(cpu, "FSR 4 cannot draw more than 3840 x 2160. Choose another Upscaler first.");
+}
 
-void bl_vgui_VideoCurrent(_cpu *cpu) { video_current(edi); }
+void bl_vgui_VideoApply(_cpu *cpu)
+{
+    uint32_t sa = eax, sc = ecx, sd = edx, page = ecx;
+    video_current(page);
+    refuse_too_large(cpu, page);
+    eax = sa, ecx = sc, edx = sd;
+}
+
+// The hook also pushes where the notice's object is kept.
+void bl_vgui_VideoCurrent(_cpu *cpu)
+{
+    notifier = *(uint32_t *)REG2PTR(esp);
+    video_current(edi);
+}
 
 void bl_vgui_VideoNote(_cpu *cpu)
 {
@@ -476,17 +547,22 @@ void bl_vgui_poll(void)
         int v = (int)field(fov_slider, 0x80);
         if (v >= FOV_LO && v <= FOV_HI && v != bl_camera_fov()) bl_camera_fov_set(v);
     }
-    // The Shadows drop-down: as a box, a change is saved, compared with the text last seen.
+    // The Shadows drop-down: as a box, a change is saved, compared with the text last seen
+    // (0 the game's own, 1 Enhanced, 2 Raytraced).
     static uint32_t seen_combo;
-    static int seen_enhanced;
+    static int seen_shadow;
     if (shadow_combo) {
         uint32_t box = field(shadow_combo, 0x58);
         int len = (int)field(box, 0x58);
-        int on = len == (int)strlen(ENHANCED_TEXT) && !memcmp(bl_g2h(field(box, 0x60)), ENHANCED_TEXT, (size_t)len);
-        if (seen_combo != shadow_combo || seen_enhanced != on) {
+        const char *t = bl_g2h(field(box, 0x60));
+        int pick = len == (int)strlen(ENHANCED_TEXT) && !memcmp(t, ENHANCED_TEXT, (size_t)len)     ? 1
+                   : len == (int)strlen(RAYTRACED_TEXT) && !memcmp(t, RAYTRACED_TEXT, (size_t)len) ? 2
+                                                                                                    : 0;
+        if (seen_combo != shadow_combo || seen_shadow != pick) {
             int fresh = seen_combo != shadow_combo;
-            seen_combo = shadow_combo, seen_enhanced = on;
-            if (!fresh && on != (bl_effect_enabled(SHADOWS_EFFECT) != 0)) bl_effect_set(SHADOWS_EFFECT, on);
+            seen_combo = shadow_combo, seen_shadow = pick;
+            if (!fresh && (pick > 0) != (bl_effect_enabled(SHADOWS_EFFECT) != 0)) bl_effect_set(SHADOWS_EFFECT, pick > 0);
+            if (!fresh && (pick == 2) != (bl_effect_enabled(RTSHADOWS_EFFECT) != 0)) bl_effect_set(RTSHADOWS_EFFECT, pick == 2);
         }
     }
     // The renderer's drop-downs, the same way.
@@ -504,10 +580,13 @@ void bl_vgui_poll(void)
         int fresh = seen_combo_box[i] != combo;
         seen_combo_box[i] = combo, seen_pick[i] = pick;
         if (fresh || pick == combo_get(i) || combo_set(i, pick)) continue;
-        // Refused: the drop-down goes back to what is in use.
-        uint32_t cur = (uint32_t)combo_get(i);
-        if (bl_thread_cpu) vcall(bl_thread_cpu, combo, 0x1bc, 1, &cur);
-        seen_pick[i] = (int)cur;
+        // Refused: the player is told why, and the drop-down goes back to what is in use.
+        const char *why = i == UPSCALER_COMBO ? bl_upscaler_refused() : NULL;
+        int cur = combo_get(i);
+        uint32_t place = combo_place(i, cur);
+        if (bl_thread_cpu) vcall(bl_thread_cpu, combo, 0x1bc, 1, &place);
+        seen_pick[i] = cur;
+        if (bl_thread_cpu && why) notice(bl_thread_cpu, why);
     }
     // With no upscaler the quality is not used: its drop-down is greyed and does not
     // change (the panel's enabled flag, +0x19, which the options' painting and

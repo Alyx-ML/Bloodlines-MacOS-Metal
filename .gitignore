@@ -18,6 +18,7 @@ build/
 *.ips
 .DS_Store
 .claude/
+.impeccable/
 # Python bytecode caches.
 __pycache__/
 *.pyc
@@ -27,6 +28,7 @@ __pycache__/
 *.bik
 *.sig
 *.bin
+!third_party/nedo/*.bin
 *.npz
 *.obj
 *.webp
@@ -34,3 +36,7 @@ __pycache__/
 
 # FSR 4 (FSR4Metal): GPL code and AMD's model, built into the game locally only.
 third_party/fsr4metal/
+# A clone kept for reference; the game uses the files in third_party/nedo.
+third_party/tinyNeDO/
+# Lamp makers' measurements: their own files, not ours to share (the table made from them is).
+tools/ies/*.ies

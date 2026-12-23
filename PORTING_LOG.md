@@ -442,7 +442,7 @@ Verified: headless `+map sp_genesisdevice_1` for 1500 frames, exit 0, no scaled-
 - Once sound initialised, vaudio_miles crashed calling an MP3 decoder function through a garbage pointer: Miles gets the decoder from the `mssmp3.asi` provider, which was not translated. `mssmp3` is now a recompiled module (hash pinned; `rebuild_all.sh` also finds `.asi` files; the loader treats `name.asi` like `name.dll`). `mssvoice.asi` (voice-chat codec) fails in SRW ("output not found") and is left out.
 - The engine's sound mixer (Mix16Mono variants at 0x201369f0 to 0x20136e97) uses MMX without checking cpuid. `fix_region_flags.py` now emits each MMX instruction of such functions as a call to `bl_mmx` (`runtime/bl_special.c`), an interpreter for the integer MMX set with per-thread registers, instead of `bl_simd_trap`. 68 instructions in the engine. cpuid-gated SSE/3DNow code still traps.
 
-Verified: headless menu and `+map` runs exit 0; at the menu the mixer outputs a non-silent signal (peak about 0.06 to 0.09) from the engine's secondary buffer; the window run opens the AudioUnit. Not verified: whether it sounds right (user listening test), Miles-played streams (dialogue, music through vaudio_miles), and Bink video audio.
+Verified: headless menu and `+map` runs exit 0; at the menu the mixer outputs a non-silent signal (peak about 0.06 to 0.09) from the engine's secondary buffer; the window run opens the AudioUnit. Not verified: whether it sounds right (a listening test), Miles-played streams (dialogue, music through vaudio_miles), and Bink video audio.
 
 Also seen: the previous windowed session aborted on a Metal pixel-shader compile failure. The terminal showed the generated MSL but the log was overwritten by the next run, so the failing shader is not known yet.
 
@@ -628,7 +628,7 @@ Verified headless:
 - The default command line reaches the main menu by frame 800.
 
 Not verified:
-- (Since verified by the user in the window: the intro movies show, and the game
+- (Since verified by the author in the window: the intro movies show, and the game
   runs well and stays stable.)
 - Play beyond the first map.
 - `-dev` with the patch is still slow.
@@ -667,7 +667,7 @@ checked against Windows.
   wrote only there, and the game folder's save files were unchanged. A first
   version copied `save` into `save/save`; copyfile copies into an existing folder,
   so the empty target is now removed first.
-- Verified by the user in the window afterwards: the controller, raw mouse look
+- Verified by the author in the window afterwards: the controller, raw mouse look
   and full screen all work.
 - **Motion vectors.** The game produces none. Camera motion could be rebuilt from
   depth and the view-projection matrices in the vertex shader constants; moving
@@ -878,14 +878,14 @@ Verified:
   through the 10-bit drawable, with no Metal errors.
 
 Not verified:
-- That the colours look right on screen: this needs the user's eye.
+- That the colours look right on screen: this needs the author's eye.
 - Whether banding is visibly less in-game.
 - The cost at high resolutions: the back buffer is twice the size, and twice again
   with 2x MSAA.
 
 ## 2026-10-23 — Black surround for centred intro movies
 
-The user saw white around some intro movies. `BL_GDI_TRACE=1` (new) logs each change of
+The author saw white around some intro movies. `BL_GDI_TRACE=1` (new) logs each change of
 Bink's GDI blit geometry. At 1920x1080 the four intro movies are:
 
 | DIB | source | destination |
@@ -904,7 +904,7 @@ size or destination rectangle changes.
 
 Verified: in the window, all four movies play with no errors, and the trace shows the
 geometry above. Not verified by me on screen: that the surround is now black (the
-user's check).
+author's check).
 
 Not changed here: the first two movies are 4:3 and 3:2 but are stretched to fill a
 16:9 window. The game asks for that stretch; Windows would do the same. (Since
@@ -1141,7 +1141,7 @@ The loader also does widescreen aspect, FOV and HUD correction, and fixes corona
 through walls, model LODs, claw stats and refresh rate. The port does not run
 `Loader.exe`, so on the 12.0 DLLs those fixes are missing.
 
-Decision (the user's choice): use the 12.0 content (`Unofficial_Patch/`, `Vampire/maps`,
+Decision (the author's choice): use the 12.0 content (`Unofficial_Patch/`, `Vampire/maps`,
 `Vampire/python`, pack files) with the 11.1 DLLs.
 - The 11.1 DLLs are back in `Bin/` and `Vampire/`. The 12.0 DLLs are kept in
   `UP12.0_dlls/`.
@@ -1159,14 +1159,14 @@ Verified:
 - Two headless `+map sm_hub_1` runs of 600 frames exit 0 with no traps.
 
 Not verified:
-- The resolution list and the menu flicker in the window (needs the user).
+- The resolution list and the menu flicker in the window (needs the author).
 
 Also seen: one more headless run hung before its first frame. Every thread was waiting,
 and the main thread was in a WaitForSingleObject called from guest code. The same run
 passed twice afterwards. This looks like the intermittent hang noted earlier, so it is
 not new with 12.0, and it is still not understood.
 
-In the user's window run on the 12.0 DLLs (before this rebuild), the game printed
+In the author's window run on the 12.0 DLLs (before this rebuild), the game printed
 "Not a RIFF File" after `_stat` of `unofficial_patch\sound\` for many sounds once a map
 was loaded. All 1962 .wav files in the 12.0 `sound/` folder start with RIFF, so it looks
 like a request for an empty sound name. It did not appear in the two headless runs on
@@ -1191,13 +1191,13 @@ em (`marlett_render`). Other characters are blank.
 - Not verified: how the drawn glyphs look (Options cannot be opened headless).
 
 **Startup hang.** It happened again twice, at the same point: after `config.cfg` is read
-and before DirectSound starts. Both times the user's game was running at the same time.
+and before DirectSound starts. Both times the author's game was running at the same time.
 Eight more headless runs on an otherwise idle machine did not hang. `BL_WAIT_TRACE=1`
 (new) logs any infinite WaitForSingleObject still blocked after 5 s, with the handle and
 the guest backtrace, so the next hang shows what the main thread is waiting for.
 
 **Menu flicker.** Not reproduced headless. Consecutive menu frames differ only where
-the particles move. It needs a description from the user.
+the particles move. It needs a description from the author.
 
 ### Main menu particle flicker (2026-10-24)
 **Cause.** The menu's smoke and fire are five fixed-function particle draws per frame,
@@ -1225,7 +1225,7 @@ test runs pass `BL_AUDIO=0`.
   had a mean frame-to-frame jitter of 5-23, with alternating values (113, 77, 108, 74).
   After it, three headless and two window runs gave 0.1 each. The frames show soft smoke
   and fire with no shards. A 900-frame run into `sm_hub_1` renders normally.
-- Not verified: the user's own view of the menu in the window, and whether the extra
+- Not verified: the author's own view of the menu in the window, and whether the extra
   texture allocations cost frame time in busy scenes.
 
 ### Ambient occlusion, with a check box in the Visual options (2026-10-24)
@@ -1259,17 +1259,17 @@ menus can be driven without a window.
   a click ticks it, the setting saves as 1 and then 0, a restart shows it ticked, and a
   level started with the setting on runs AO while one with it off does not.
 - Not verified: the view model (no weapon was drawn in the test scenes), cost at Retina
-  resolution, toggling from the in-game pause menu, and the user's own look in the
+  resolution, toggling from the in-game pause menu, and the author's own look in the
   window. Some streaking shows on nearby floors at grazing angles.
 
-**Toned down (2026-10-24).** In the window the user's on/off screenshots of the haven
+**Toned down (2026-10-24).** In the window the author's on/off screenshots of the haven
 kitchen showed the first settings (radius 48, strength 1) darkening whole surfaces: the
 upper cabinets, ceiling and walls, not only corners. Measured on `sm_pawnshop_1` frame
 650, they made the picture 18% darker overall, and a quarter of it more than 31% darker.
 The defaults are now radius 32 and strength 0.6: 7% darker overall, half the pixels
 changed by under 3%, and contact shadows under furniture and in corners kept. Tried
 too: 24 / 0.7 (much the same) and 48 / 0.5 (9% darker, broader). Not verified: the
-user's view of the new defaults.
+author's view of the new defaults.
 
 ### Screen-space reflections and sharpening, with check boxes (2026-10-24)
 **Where reflections go.** The game marks its shiny surfaces itself: their pixel shaders
@@ -1608,14 +1608,14 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   (`d3d9_shader.c`), so the back of a two-sided card is not lit as facing away.
 - Verified: Blender render (no visor, no dark edges); headless close-up, pigtails clean.
   Not verified: the fringe in game (out of the close-up's frame this run).
-- The user's window check still showed black dots and lines: the dark room showing
+- The author's window check still showed black dots and lines: the dark room showing
   through gaps between the pigtail cards. Each pigtail now has a solid core under its
   cards (a smooth tube, 0.8 of the bunch's radius and three quarters of its length,
   textured with the dense roots of the pigtail texture), as the scalp is under the top,
   and the pigtail texture variants have about twice the hairs. 10,290 vertices.
 - Verified: headless, frames 1300 and 1500 (the latter frames her whole head): solid
   pigtails with nothing showing through, the fringe falling from the scalp.
-- The user's next window check: black specks still in the hair, the fringe looking
+- The author's next window check: black specks still in the hair, the fringe looking
   pasted on with the outline of her head showing, and "not how it is in game". My
   headless runs had been forcing effects on and off (`BL_AO=0 BL_SSR=0 BL_SHARPEN=1 ...`)
   and a scratch data directory; the player's runs take the options from their own
@@ -1634,8 +1634,8 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   shows between the new locks. The base is drawn with a depth bias (64 units, slope 2)
   so the strips lying on it win.
 - Verified: headless with the player's settings, frame 1500: fringe solid and joined to
-  the top, no head outline, specks 1.5 per 1000. Not verified: a window run by the user.
-- The user's next window check: with skin scattering off the new hair was a black blocky
+  the top, no head outline, specks 1.5 per 1000. Not verified: a window run by the author.
+- The author's next window check: with skin scattering off the new hair was a black blocky
   mess, and with it on the black dots and lines were still in the pigtails.
   - Skin scattering off: the strips only got their own texture and hair shading on the
     character path (variant skin 1), which only skin scattering turned on, so they were
@@ -1653,9 +1653,9 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
 - Verified: headless with the player's settings, skin scattering on and off, frame 1500:
   pigtails solid without specks. With skin scattering off the fringe's edges are harder
   (the game's locks underneath are drawn plain then, as before this work).
-- Seen by the user, not looked at yet: with skin scattering on, the barman goes dark
+- Seen by the author, not looked at yet: with skin scattering on, the barman goes dark
   when the camera moves, and back to normal from the side.
-- The user saw patches of a different colour round Jeanette's neck as she moved: the
+- The author saw patches of a different colour round Jeanette's neck as she moved: the
   contact shadows (`BL_CONTACT=show`). Two causes, both fixed in `contact_main`:
   the light each pixel steps toward was weighted by how the surface faces it, with a
   normal taken from the depth, so on the low-poly collar each flat face picked its own
@@ -1673,11 +1673,11 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   frames through the scaler, 390 hair triangles kept: hair specks 0.58 per 1000 (1.31
   with MSAA); hair tips and pigtail edges finer, collar smooth, contact shadows smooth.
 - Not verified: moving shots. Skinned characters get no motion vectors, so the scaler
-  may smear moving hair; a window run by the user is the check.
+  may smear moving hair; a window run by the author is the check.
 
 ## 2026-10-25: characters going dark up close with skin scattering
 
-- The user: walking up to a character (the barman in the asylum) darkens them; stepping
+- The author: walking up to a character (the barman in the asylum) darkens them; stepping
   to the side brings them back. Headless walk-up captures (frame 850, `BL_TAA=1`, one
   effect off at a time): only `BL_SSS=0` brings him back; shadows, contact shadows and
   ambient occlusion off do not.
@@ -1702,7 +1702,7 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   (default 0.8, was 0.35), passed in bl_dl[3].y.
 - Verified: one headless run, frame 850 (`BL_TAA=1`, the player's settings): the barman
   lit as with skin scattering off, with a little more shape; frame 820, further away,
-  unchanged. Not verified: other characters and maps, a window run by the user, and the
+  unchanged. Not verified: other characters and maps, a window run by the author, and the
   cost of up to 64 lights per character pixel (not measured).
 
 ## 2026-10-25: props smoothed (BL_PROP_TESS)
@@ -1724,7 +1724,7 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   thousandth of a triangle; at most 768 MB in all.
 - Verified: one headless run, sm_asylum_1 frame 780 (`BL_TAA=1`): 16 props smoothed
   (7 MB), the bar stools' seats and bases rounder, with no gaps or other faults seen.
-  Then the user's own window run: the round bar tables up close, smooth with no gaps.
+  Then the author's own window run: the round bar tables up close, smooth with no gaps.
   Not verified: other maps, the time it adds at map load, and frame rate.
 
 ## 2026-10-26: ambient occlusion with XeGTAO's depth copies and visibility bitmasks
@@ -1744,7 +1744,7 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   facing away from the camera come out fully unshaded (before, low-poly faces showed).
 - Verified: headless runs of the Jeanette dialogue (sm_asylum_1, frame 1500), AO alone
   and in game, against the old AO: no grain at the collar, no halos, no facets. Then the
-  user's own window run: approved. Not verified: other maps, and the cost (timing runs
+  author's own window run: approved. Not verified: other maps, and the cost (timing runs
   were shared with other GPU work).
 
 ## 2026-10-26: bloom and eye adaptation (BL_BLOOM, BL_EXPOSURE); sharpening removed
@@ -1765,7 +1765,7 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   its buffer before the Metal device existed. It now waits for the device.
 - Verified: headless sm_asylum_1 bar entrance, frames 780 (off) and 900 (on) of one run:
   exposure 1.14 (picture brightness 0.068), the green neon under the counter glows softly
-  onto the panel and stool tops, mean picture level 21.8 to 24.5 of 255. Then the user's
+  onto the panel and stool tops, mean picture level 21.8 to 24.5 of 255. Then the author's
   own window run: the exposure went from 0.80 to 1.18 between lit areas, the bar and the
   streets, as meant. Not verified: frame rate.
 - Bloom and eye adaptation are now check boxes on the Visual options tab ("Bloom" and
@@ -1779,7 +1779,7 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
 
 ## 2026-10-26: baked light read smoothly (BL_LIGHTMAP_SMOOTH); prop smoothing off
 
-- Prop smoothing (`BL_PROP_TESS`) is now off by default: in the user's own play it spoiled
+- Prop smoothing (`BL_PROP_TESS`) is now off by default: in the author's own play it spoiled
   the textures of many props. A per-model approach made offline (Blender) and checked by
   eye is the proposed replacement; nothing of it is built yet.
 - The map's lightmaps sit in shared pages, each surface's rectangle packed edge to edge
@@ -1859,13 +1859,13 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   (128 world units), `BL_SSIL_STRENGTH`, `BL_SSIL_BLUR` (2).
 - Verified: it builds, and the shaders compile offline with `xcrun metal`. Not verified:
   how it looks, its strength, its cost, the check box's place on the page.
-- The user's window run, on and off in the bar: the change was hard to see (a little
+- The author's window run, on and off in the bar: the change was hard to see (a little
   warmth on the red walls and floor). The strength is now 1 (was 0.5), and under TAA the
   noise pattern turns each frame (interleaved gradient noise offset by the frame, as in
   Jimenez 2014) and the result is blended with last frame's along the camera's motion
   vectors, kept within its 3x3 neighbourhood's range (`ssil_history`), so it is steadier.
   Built and the shaders compile; not yet seen.
-- The user's next window run (the alcove by the bar, on and off): the bounce showed, but
+- The author's next window run (the alcove by the bar, on and off): the bounce showed, but
   as an even lift of the whole alcove (red walls lighting each other, green from the
   floor), with little spill from the neon. Two changes: each sample reads the colour copy
   at a level that grows with its distance, as the depth does (level 1 for the nearest, up
@@ -1873,7 +1873,7 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   away; and only light brighter than what the receiving pixel already has bounces
   (per channel, against the colour copy at the pixel), because the lightmaps already hold
   the bounce between the map's surfaces. Built and the shaders compile; not yet seen.
-- Two more, at the user's request. Cleaner edges: the half-resolution result is brought to
+- Two more, at the author's request. Cleaner edges: the half-resolution result is brought to
   full resolution in its own pass (`ssil_upscale`), each of the four half-resolution
   pixels around weighted by how close its view depth is to the full-resolution pixel's
   (from the depth buffer), or the closest one where none is close, so a wall's bounce no
@@ -1883,7 +1883,7 @@ player's machine from their own game files (`BL_HAIR_MESH`, default on; 0 off).
   bounces on from what it lit and reaches round corners; each further bounce is halved
   again, so it cannot build up. Skipped on a camera cut. Built and the shaders compile;
   not yet seen.
-- The real surface colour, at the user's request, in place of the hue guessed from the
+- The real surface colour, at the author's request, in place of the hue guessed from the
   lit colour. With bounced light on, the world view's passes on the back buffer get a
   third colour attachment (`albedo_texture`, RGBA8, cleared to 0 with the frame), and
   every draw there that replaces the colour writes its surface's colour into it
@@ -2048,10 +2048,10 @@ Nothing in the game uses it yet (step 3).
   (BL_LIGHTMAP_SMOOTH, on by default).
 - Verified: the runtime builds and links; `shader_test` compiles all 898 dumped shaders in
   the lightmap and the rebake variants (7184 compiles, none failed). Not verified yet: the
-  matching, the encoding and the look in the game (the user's test). The log says
+  matching, the encoding and the look in the game (the author's test). The log says
   "[metal] rebake: the lightmaps' encoding learnt ..." and, every 300 frames, faces filled
   and surfaces matched to none.
-- Fixes after the first test in the game (the user saw no change):
+- Fixes after the first test in the game (the author saw no change):
   - The option box sat below the page's bottom edge; the right-hand column now starts one
     row higher.
   - No surface matched: every asylum face has the bump directions' samples, but the page
@@ -2068,7 +2068,7 @@ Nothing in the game uses it yet (step 3).
     their samples), learnt only from texels the game did not scale down.
 - Verified: headless sm_asylum_1, frame 950 of one run each with BL_REBAKE=0 and 1
   (build/bake/game/off_950.png, on5_950.png): the green neon stays, the counter front
-  shows the rebake's pools of light between the stools. But the user found it looks
+  shows the rebake's pools of light between the stools. But the author found it looks
   awful: the floor and the counter front are blotched orange, green and purple where the
   old light is an even green.
 - Why, measured against the 2004 lightmaps on the asylum's bump-mapped faces (56,868
@@ -2078,7 +2078,7 @@ Nothing in the game uses it yet (step 3).
   direct light alone differs as much: the difference is in the direct light's shadows,
   not noise. So the bake is not yet close enough to the old one, luxel by luxel, to swap
   in; area-wide brightness (1.05) hid it. Debugging: BL_BAKE_RAYS, BL_BAKE_BLUR.
-- Shelved (the user's call): the "Rebaked Lighting" box is gone from the Visual tab and
+- Shelved (the author's call): the "Rebaked Lighting" box is gone from the Visual tab and
   the registry value is no longer read; the rebake runs only with BL_REBAKE=1, for working
   on it. Off, nothing of it runs in the game: no bake starts and the lightmaps are read
   as before. What it would need: the bake's direct light matched to vrad's light by light
@@ -2108,7 +2108,7 @@ Nothing in the game uses it yet (step 3).
   folded into the cube stay. BL_GI, BL_GI_MIX, BL_GI_LOG; a tenth box on the Visual tab
   (the column moved up a row). Not yet: static props and displacements in the captures.
 - Verified: builds; captures on five maps as above. Not yet seen in the game.
-- Stronger (the user's ask: the first version did not show): the whole cube now comes from
+- Stronger (the author's ask: the first version did not show): the whole cube now comes from
   the probes, their surfaces' and lights' light together, each side at its share of the
   probes' mean times the game's mean brightness (capped at four times it), mixed in by
   BL_GI_MIX. Before and after pictures in build/gi/.
@@ -2145,7 +2145,7 @@ Measured on the asylum (sm_asylum_1, M4 Pro, 1080p, headless runs one at a time)
   frames in the first seconds of the level are none of those: they are the game's own
   code (engine, vampire.dll, StudioRender), about 40% of the samples in the x87 helpers.
   Making those faster is its own piece of work (SR_INLINE=1 inlining was slower before).
-- Not yet checked on an M1, nor with a window (the user's test).
+- Not yet checked on an M1, nor with a window (the author's test).
 
 ## 2026-10-26: x87 speed-up looked into (no change kept)
 
@@ -2249,11 +2249,11 @@ Static reading of client.dll and GameUI.dll only; nothing run.
 - Boxes: "Smooth Characters" above the Shadow Count slider, "Sharpening" a row above the
   right-hand column (bl_vgui.c).
 - Verified: builds; the TAA shader compiles offline. Not verified: anything on screen (the
-  boxes' places, the look), left for the user's window run.
+  boxes' places, the look), left for the author's window run.
 
 ## 2026-10-26: "Enhanced" options tab
 
-- The user asked to tidy the Visual tab: twelve check boxes had filled every gap between
+- The author asked to tidy the Visual tab: twelve check boxes had filled every gap between
   its own controls. The options dialog now has an "Enhanced" tab after "Visual", and all
   twelve boxes moved there, in two columns of six (lighting: Ambient Occlusion,
   Reflections, Volumetric Light, Shadows, Bounced Light, Global Illumination; picture
@@ -2266,8 +2266,8 @@ Static reading of client.dll and GameUI.dll only; nothing run.
 - Settings are unchanged (the same registry values).
 - First window run: no tab. The Visual tab was matched by the address of its title, but
   GameUI is not loaded at its own base; it is now matched by the title's text.
-- Second window run (the user's screenshot): the tab and both columns showed, working.
-- Tidied at the user's ask: three columns around the page's middle, each under a heading
+- Second window run (the author's screenshot): the tab and both columns showed, working.
+- Tidied at the author's ask: three columns around the page's middle, each under a heading
   (vgui::Label, 0x10023730, aliased GameUI_Label_ctor): "Lighting" (Global Illumination,
   Bounced Light, Ambient Occlusion, Volumetric Light), "Camera" (HDR, Bloom, Eye
   Adaptation, Sharpening), "Surfaces & Characters" (Shadows, Reflections, Skin Scattering,
@@ -2327,7 +2327,7 @@ on by default, with a "Skin Detail" box under "Surfaces & Characters" on the Enh
 BL_SKIN_DETAIL_STRENGTH (0 to 2, default 1) can be used for tuning.
 
 Verified: the runtime builds, and the new shader code compiles on its own with Metal.
-Not verified: how it looks in the game. That needs a window test, which the user will do.
+Not verified: how it looks in the game. That needs a window test, which the author will do.
 
 ## 2026-10-26: Skin detail on bodies' skin too
 
@@ -2350,7 +2350,7 @@ Jeanette's real skin.
 Verified: the runtime builds, and the shader piece compiles on its own. Not verified: the
 look in the game. The log prints "[detail] skin mask" with each body's skin share.
 
-Fix: the user's first test run printed no mask lines, and a standalone test of the mask
+Fix: the author's first test run printed no mask lines, and a standalone test of the mask
 code found 0% skin on Jeanette. Drawing her texture through Core Graphics had multiplied
 its colour by the alpha channel, which on bodies is often a shine mask set to 0 over skin.
 The raw bytes are now read (load_pixels), and the image is only drawn when its layout
@@ -2360,9 +2360,9 @@ between texture pieces, which never shows on the model, but also parts of her cr
 
 ## 2026-10-26: Gentler pores on bodies
 
-The user said the body pores looked a bit much. Bodies' skin detail now runs at 0.7 of
+The author said the body pores looked a bit much. Bodies' skin detail now runs at 0.7 of
 the faces' strength (BL_SKIN_DETAIL_BODY, default 0.7). Faces are unchanged. Built; the
-user is checking the look.
+author is checking the look.
 
 ## 2026-10-26: "Cloth Detail" box (a fine weave on clothes)
 
@@ -2391,11 +2391,11 @@ look in the game.
 
 ## 2026-10-26: Pores and weave sized in the world; the weave always on
 
-In the user's screenshot, Danielle (a 256x256 head texture) had pores as big as scales,
+In the author's screenshot, Danielle (a 256x256 head texture) had pores as big as scales,
 because pore size was set in texels and her texture is low resolution. Pores and threads
 are now set in world units instead.
 - Sizes are BL_SKIN_DETAIL_SIZE (default 0.06) and BL_CLOTH_DETAIL_SIZE (default 0.08).
-  Both were measured on Jeanette, whose look the user approved: 3 texels of her face
+  Both were measured on Jeanette, whose look the author approved: 3 texels of her face
   texture and 2 of her body texture. The measurement used the Blender import's triangle
   areas against their UV areas, times the 52.49 that the hair tools found between the
   import and the game.
@@ -2406,7 +2406,7 @@ are now set in world units instead.
   on its own once its cells get smaller than a pixel.
 - Bodies keep 0.7 of the faces' pore strength.
 
-The user wanted Cloth Detail always on rather than as an option, so its box is gone and
+The author wanted Cloth Detail always on rather than as an option, so its box is gone and
 the Enhanced tab is back to 40-apart boxes. BL_CLOTH_DETAIL=0 turns the weave off for
 comparisons. The Skin Detail box stays.
 
@@ -2416,7 +2416,7 @@ look in the game.
 ## 2026-10-26: Texel sizing back, with a limit only for coarse textures
 
 The world sizing above weakened Jeanette's pores. Her wanted size fell between two grid
-steps, so she got a mix of two half-strength patterns. The user had only asked for care
+steps, so she got a mix of two half-strength patterns. The author had only asked for care
 with some characters, so the change was too broad.
 
 Sizes are back to texels (3 per pore, 2 per thread), so Jeanette and characters with
@@ -2432,12 +2432,12 @@ mixed between steps. The constants gained a seventh row (texels per pore and per
 so the lights start at bl_dl[7].
 
 Verified: the runtime builds, and the shader piece compiles on its own. Not verified: the
-look in the game (Jeanette should be unchanged from the version the user approved, and
+look in the game (Jeanette should be unchanged from the version the author approved, and
 Danielle should have finer pores).
 
 ## 2026-10-26: Jeanette's body from a new picture
 
-The user supplied a 2048x2048 picture of Jeanette's body texture in the original layout
+The author supplied a 2048x2048 picture of Jeanette's body texture in the original layout
 (build/textures/characters/.../jeanette/jeanette_body_opaque2.png; the layout matches the
 original, correlation 0.97). It replaces the upscaled copy the renderer draws:
 - jeanette_body_u.png is the picture at 4096, keeping the old alpha (the original's shine mask);
@@ -2451,7 +2451,7 @@ Not verified: the look in the game.
 
 ## 2026-10-26: Jeanette's face and skirt from new pictures
 
-The user supplied new pictures of Jeanette's face (2912x1440) and skirt (2048x2048), in
+The author supplied new pictures of Jeanette's face (2912x1440) and skirt (2048x2048), in
 .../jeanette/Newtex/. The face matches the original's layout when stretched to 2:1
 (correlation 0.99). The skirt covers all but 0.1% of the original's opaque part. Made as
 for the body:
@@ -2467,7 +2467,7 @@ Not verified: the look in the game.
 
 ## 2026-10-26: no Gigapixel upscales
 
-The user wants no Gigapixel upscales in use. Comparing each file the renderer reads
+The author wants no Gigapixel upscales in use. Comparing each file the renderer reads
 (_u, _n, _r, _hair under build/textures/characters) with every Gigapixel picture
 (the same size and the same pixels, mean difference 0.00) found 61 made from one:
 - all 56 eye textures (_u);
@@ -2489,7 +2489,7 @@ Verified: the runtime builds. Not verified: the look in the game.
 
 ## 2026-10-26: Danielle from new pictures
 
-The user supplied new pictures of Danielle's body (2912x1440), head (1029x1028) and hair
+The author supplied new pictures of Danielle's body (2912x1440), head (1029x1028) and hair
 (2912x1440), in .../danielle/NewTex/. Each matches the game texture's layout (correlation
 0.98). Made as for Jeanette:
 - danielle_body_u.png at 4096x2048 and danielle_head_u.png at 1024, keeping the game
@@ -2507,7 +2507,7 @@ Not verified: the look in the game.
 
 ## 2026-10-26: the masked male dancer from a new picture
 
-The user supplied a 2048x2048 picture for the asylum bar's shirtless masked dancer
+The author supplied a 2048x2048 picture for the asylum bar's shirtless masked dancer
 (dancer/male_2/male2targa, in .../male_2/NewTx/; the layout matches, correlation 0.985).
 male2targa_u.png is the picture at 2048 with the game texture's alpha. _n is remade at
 512, so pore and thread sizes stay. _r is remade at 2048. The old files are in
@@ -2545,7 +2545,7 @@ Not verified: the look in the game.
 
 ## 2026-10-26: new pictures for the asylum's ram frieze and stone door
 
-The user supplied 2048×2048 pictures for `materials/stone/bar` (the ram-head frieze above the bar; the file was named `bar_h.png` but is a colour picture) and `materials/stone/doorb` (the stone doorway with wooden doors). Their layouts match the originals (luminance correlation 0.96 and 0.999). They went in as `<name>-replace.png`, replacing the PBRify upscales (removed, since tex_pack refuses two upscales of one texture). The bump and roughness maps were remade from each picture at the game texture's size (128 and 512, read as a tile), and the height maps from the pictures with tools/tex_height.py (27 s). tex_pack wrote both at 2048×2048 BC7. Not yet checked in the game.
+The author supplied 2048×2048 pictures for `materials/stone/bar` (the ram-head frieze above the bar; the file was named `bar_h.png` but is a colour picture) and `materials/stone/doorb` (the stone doorway with wooden doors). Their layouts match the originals (luminance correlation 0.96 and 0.999). They went in as `<name>-replace.png`, replacing the PBRify upscales (removed, since tex_pack refuses two upscales of one texture). The bump and roughness maps were remade from each picture at the game texture's size (128 and 512, read as a tile), and the height maps from the pictures with tools/tex_height.py (27 s). tex_pack wrote both at 2048×2048 BC7. Not yet checked in the game.
 
 ## 2026-10-26: larger interface fonts at high resolutions
 
@@ -2557,7 +2557,7 @@ Unofficial Patch's `trackerscheme.res` also has 1920, 2400 and 2880 sets, and th
 - Which set is used: 1920x1080 still gets 1280 (the 1920 set needs 1440 rows); 2560x1440 gets 1920; 2880x1800 gets 2400; 3600x2250 gets 2880.
 - At 1920x1080 on a Retina screen, the whole 1080-row image is magnified by the window, which softens text. Choosing a resolution near the screen's own pixel size gives sharp text in the right size.
 
-Not verified: any run since the change. The user checks it in the window.
+Not verified: any run since the change. The author checks it in the window.
 
 ## 2026-10-26: Hor+ field of view on wide screens
 
@@ -2572,7 +2572,7 @@ Change: the `je` at 0x10191FD5 that skips that multiply is replaced (`modules/cl
 - `BL_FOV=<degrees>` sets the player's usual 4:3 field of view (50 to 130). Only a view at exactly the game's 90 changes, so zooms and dialogue cameras keep theirs.
 - `BL_WIDESCREEN=stretch` turns this off, along with the projection correction.
 
-Client re-translated. Not verified in the game: the user checks it in the window. Things to look at: the edges of the screen for missing objects, the first-person hands and weapons, dialogue framing, sniper zoom, and the 3D sky.
+Client re-translated. Not verified in the game: the author checks it in the window. Things to look at: the edges of the screen for missing objects, the first-person hands and weapons, dialogue framing, sniper zoom, and the 3D sky.
 
 ## 2026-10-26: Unofficial Patch loader plugins, audit
 
@@ -2603,7 +2603,7 @@ Not ported: the high frame rate door fix (the port runs at 60), doors staying op
 
 Two pipeline notes. A replaced `call` loses its return label, because SRW no longer sees the call, so the corpse replacement continues at `<site>_after`. A jump target reached only from a replaced jump would be dropped, so the tracer target is named in `global_aliases.manual.sci`.
 
-Not verified in the game: the user checks it in the window.
+Not verified in the game: the author checks it in the window.
 
 ## 2026-10-26: Griffith Park werewolf frenzy fix ported
 
@@ -2616,7 +2616,7 @@ The plugin checks the vampire.dll and engine.dll time stamps and sizes and four 
 
 Redone in `runtime/bl_vampire.c` with instruction replacements at the same places, hooking the call sites instead of the vtables. The map name comes from vampire's own gpGlobals->mapname (gpGlobals at 0x1070B228, +0x24, as the node graph loader reads it) instead of the engine routine at engine+0x1B800, so the engine is not rebuilt. The wrapping filter's ShouldHitEntity is a hand-written llasm entry, `runtime/llasm/vampire.llasm`, given to the engine as a guest function pointer.
 
-Not verified in the game: the user checks it in the window (frenzy near the werewolf in Griffith Park).
+Not verified in the game: the author checks it in the window (frenzy near the werewolf in Griffith Park).
 
 ## 2026-10-26: History stat reset fix ported
 
@@ -2714,7 +2714,7 @@ Not verified in the game. The runtime builds and `boot` links.
 - The game's buttons still handle the mouse, sounds and actions. The start-up menu is
   unchanged.
 - The first build drew the old menu's red smoke over the divider and kept the 4:3 layout
-  and big logo. The user rejected it: "nothing like what you gave me".
+  and big logo. The author rejected it: "nothing like what you gave me".
 - The second build showed the game behind the menu, but drew it at the start of the frame:
   the HUD and crosshair came out on top, undarkened, and the tint was too light. The
   backdrop is now drawn when the menu paints, over everything before it, and the tint is
@@ -2740,7 +2740,7 @@ Not verified in the game. The runtime builds and `boot` links.
   vgui only lays out when a size changes.
 - The page controls (tick boxes, sliders, pickers, the key list) keep the game's look:
   those are stages 2 and 3.
-- The first build changed nothing: the user still saw the old dialog. The natives compared
+- The first build changed nothing: the author still saw the old dialog. The natives compared
   each panel's vtable with the DLL's address (0x10054694), but a recompiled module's data
   is placed by the linker, not at the DLL's addresses. The GameUI replacement now also
   holds `GameUI_OptionsVtable` and `GameUI_PageTabVtable`, which return the module's own
@@ -2751,7 +2751,7 @@ Not verified in the game. The runtime builds and `boot` links.
 
 ## 2026-10-27: Gothic options screen, every control
 
-- The user rejected stage 1: only the frame, tabs and OK/Cancel had changed, the tabs and
+- The author rejected stage 1: only the frame, tabs and OK/Cancel had changed, the tabs and
   buttons sat where the game's layout put them, and every page still had the old brown
   controls. The whole dialog was meant to change in one go; no more partial stages.
 - Layout moved out of paint time. The game's PerformLayout ran after the paint-time bounds
@@ -2779,7 +2779,7 @@ Not verified in the game. The runtime builds and `boot` links.
 - First run crashed (bus error) when the Controls tab's scroll bar painted: four natives
   read `ecx` again after calling into the game, which changes it, so they painted some
   other object. Each native now reads the registers first.
-- The user asked to remove the yellow divider lines: the hairlines under the tabs, above
+- The author asked to remove the yellow divider lines: the hairlines under the tabs, above
   Cancel and OK, under the key list's column headers and under the Enhanced tab's
   headings are gone. The title's divider with the diamond stays.
 
@@ -2806,7 +2806,7 @@ Not verified in the game. The runtime builds and `boot` links.
   now asks for the family, "Cormorant Garamond". This also fixes the options screen's
   body text, which was Arial too.
 - Scrolling back through the history shows older lines, the player's in muted gold.
-- No speaker name: the game doesn't know it on screen. The user chose to leave it out
+- No speaker name: the game doesn't know it on screen. The author chose to leave it out
   rather than add a dialogue-file lookup and a name table for about 300 dialogue files.
 - New `runtime/bl_dialog.c` and four client hooks (see `modules/README.md`). The client
   module takes about 110 s to rebuild.
@@ -3052,7 +3052,7 @@ scene built from the map, props and materials at map load, the game's draws writ
 their colour, facing and see-through layers for it, and its lighting composed back over
 the world's surfaces. After four rounds of window tests it still flickered in motion,
 broke the characters' look, lost the characters' shadows, gave no visible reflections
-and its bounced light looked bad, so the user had it removed entirely. Gone with it:
+and its bounced light looked bad, so the author had it removed entirely. Gone with it:
 rt_wicked.mm/.h and its HLSL, rt_scene.m/.h (the scene, which RayTracedGL1 had left
 behind), tools/build_wicked.sh with its patch and source list, the Wicked link and
 compile steps, the BL_RT box and effect, the see-through draws' layers (variant `over`,
@@ -3082,7 +3082,7 @@ model, shaded itself all over (contact shadows off, the occlusion matches the ol
 (the frame's top 1% from 0.592 to 0.568).
 
 A first fix (props take none from props) also took away the bottles' shadows on the
-shelves and things' on tables, which the user noticed. Now each prop draw is tagged:
+shelves and things' on tables, which the author noticed. Now each prop draw is tagged:
 
 - d3d_ps_params.tag (BLPSParams `tag`, in place of a pad): for albedo 2, 66 to 185 over 255
   from a hash of the draw's vertex buffer serial and stream offset (setup_draw); the
@@ -3154,10 +3154,10 @@ draws almost nothing above white.
   highlights spread out past white: 0.6 goes to 0.62, 0.8 to 0.93, white to 1.45, 1.5 to
   1.98 (headroom 2.67). By the brightest channel. The normal-screen path is unchanged.
 - **Then the whole filmic tone map** (`filmic_full`, replacing that highlights-only `filmic_hdr`):
-  in the club almost nothing is above the bend, so the user saw no change. Now, after
+  in the club almost nothing is above the bend, so the author saw no change. Now, after
   the same highlight inversion, the full filmic map runs at the screen's peak: the toe on
   the darks, the curve on each channel, the chroma kept in ICtCp (`filmic_curve` takes the
-  peak). With HDR only, by the user's choice; the normal screen is unchanged.
+  peak). With HDR only, by the author's choice; the normal screen is unchanged.
 
 Not verified: filmic HDR in game (builds, links and the post shader compiles only), how
 much brighter the bloom is now, and draws that use DESTCOLOR factors on light past white
@@ -3175,7 +3175,7 @@ much brighter the bloom is now, and draws that use DESTCOLOR factors on light pa
   before the curve) were plain vgui::Sliders made from GameUI's own (constructor
   `0x10035C30`, SetValue `0x10035D20`, SetRange `0x10036620`, caption `0x100363E0`; the
   knob is placed from the value by vtable +0x1d8, which Panel::SetSize skips). In game they
-  seemed to do nothing and went back when the options opened again; the user then decided
+  seemed to do nothing and went back when the options opened again; the author then decided
   two sliders only confuse players. Gone with their aliases; HDR uses the screen's whole
   headroom, the picture's brightness as drawn.
 - **Not done:** the eye adaptation seeing light past white. The highlights past white come
@@ -3322,7 +3322,7 @@ dropdowns (step 2) and FSR 4 (step 3).
   list through it.
 
 Verified: GameUI re-translates (13 s), the runtime builds with no warnings and the game
-links; the user saw both boxes on the Visual tab. Not verified: the arrows-only change, either scaler in a level, FSR 4 at all in
+links; the author saw both boxes on the Visual tab. Not verified: the arrows-only change, either scaler in a level, FSR 4 at all in
 the game.
 
 ### Options: "Enhanced" shadows choice; no loose tooltip text
@@ -3411,7 +3411,7 @@ verified: any of it on screen.
 
 ## 2026-10-28: Full screen no longer stretches the picture
 
-The user saw the picture squashed in full screen at resolutions below 1920x1080 (the game at
+The author saw the picture squashed in full screen at resolutions below 1920x1080 (the game at
 1280x720, 16:9, on a 16:10 screen). The Metal layer asked for `kCAGravityResizeAspect`, but
 it is the view's backing layer, and AppKit sets a backing layer's `contentsGravity` from the
 view's `layerContentsPlacement`, whose default stretches. A small Cocoa test showed the
@@ -3419,7 +3419,7 @@ gravity already back to `resize` right after `wantsLayer`. `bl_cocoa.m` now sets
 `layerContentsPlacement = NSViewLayerContentsPlacementScaleProportionallyToFit`, which the
 same test showed gives `resizeAspect`. The picture now keeps its shape with black bars, which
 is also what the mouse mapping (`image_rect`) already assumed. Built; not yet checked on
-screen by the user.
+screen by the author.
 
 ## 2026-10-28: Menus and HUD at the screen's own detail
 
@@ -3442,7 +3442,7 @@ What this changes:
 - The jitter pattern in `taa_frame_end` goes by the world view's real share of the back buffer
   instead of the quality preset.
 
-Built; not yet checked on screen by the user. To watch: GPU cost of the full-size back buffer
+Built; not yet checked on screen by the author. To watch: GPU cost of the full-size back buffer
 (the view model, HUD and the final copies are now at up to 3840x2160).
 
 ### Rain effects and lens glare
@@ -3467,7 +3467,7 @@ Two new effects, each a box on the Enhanced tab, on by default (`bl_vgui.c`, hin
     and adds what they reflect, using Schlick's Fresnel term. Characters stay dry.
   - Only hard materials take the rain (`material_wet`, by texture name, `struct obj`
     `wet`). The first version wet everything the sky reached, grass included, which the
-    user rejected. Streets, pavements, curbs, asphalt, concrete, tile, brick floors and
+    author rejected. Streets, pavements, curbs, asphalt, concrete, tile, brick floors and
     the parking-lot paint are class 2: shine plus puddles. These are the ground the
     game's own Santa Monica materials wet with the `GlobalWetness` proxy. Wood, brick,
     stone, metal and building surfaces are class 1: shine only. A draw with any soft
@@ -3492,7 +3492,7 @@ Not verified:
 
 ## 2026-10-28: FSR 4's own sharpening on; MetalFX against FSR 4
 
-The user asked why FSR 4 looked softer than MetalFX. Headless captures on sm_asylum_1, both at
+The author asked why FSR 4 looked softer than MetalFX. Headless captures on sm_asylum_1, both at
 Performance (640x360 up to 1280x720), compared on the same frames:
 - Flipping the jitter (`BL_TAA_JITTER=-1`) made FSR 4 far worse (doubled bottles, ghosted
   bartender), so the jitter we pass was already right.
@@ -3556,21 +3556,21 @@ FSR 4 (its Ultra Performance step). The jitter phases use the same size, so they
 matched. In that window, Quality now draws the world at 1200x675 instead of 853x480.
 
 Verified: the runtime and boot build. Not verified: the window run itself (handed to the
-user), and FSR 4 above 3 times was not tried, so 3 is the documented step, not a tested one.
+author), and FSR 4 above 3 times was not tried, so 3 is the documented step, not a tested one.
 
 ### Beach house ground: surface maps and supplied pictures
 
 The beach house had no surface maps. `tools/tex_extract.py --map sm_beachhouse_1` exported
 its 344 textures. The gravel by the house is `ground/piersandb` and the beach sand is
 `ground/piersand`.
-- The user supplied 2048×2048 pictures of both, in the originals' layout (luminance
+- The author supplied 2048×2048 pictures of both, in the originals' layout (luminance
   correlation 0.85 and 0.88, the same mean colour). They went in as `-replace.png`, and
   `tools/tex_pack.py` packed them at 2048×2048 BC7.
 - The bump and roughness maps were made from each picture at the game texture's size
   (512), read as a tile. `tools/tex_height.py` made the height maps from the pictures at
   full size.
 
-Checked in the game by the user: the gravel's maps from the original texture. Not yet
+Checked in the game by the author: the gravel's maps from the original texture. Not yet
 checked: the supplied pictures.
 
 ## 2026-10-28: The menus' red glow back behind the hovered item
@@ -3584,10 +3584,10 @@ the back buffer's pixels, which now follow the window (3600x2025, say).
 dialog pass it), and the overlay scales each glow's box to the back buffer. The overlay is
 redrawn when that size changes.
 
-Verified: the runtime and boot build. Not verified: in a window (handed to the user).
+Verified: the runtime and boot build. Not verified: in a window (handed to the author).
 
 The pier's textures were exported too (`--map sm_pier_1`, plus `models/scenery/misc/rocks/rocka`
-through `--list`). The user supplied pictures for six pier model textures in
+through `--list`). The author supplied pictures for six pier model textures in
 `sm_pier_1/models/scenery/structural/pier/NewTex/`: arcadefront, arch, cliffa, supports,
 walkway and walkwaystairs. Each layout matches its original (blurred correlation on the
 opaque pixels 0.81 to 1.00; arcadefront 0.55, its lattice holes aside, and matches by eye).
@@ -3603,7 +3603,7 @@ opaque pixels 0.81 to 1.00; arcadefront 0.55, its lattice holes aside, and match
   is 0.998 and 0.999. Both are 2048×2048 replacements, with bump, roughness and height
   maps, packed as BC7.
 - The cliff rocks (`models/scenery/misc/rocks/rocka`, 1024×1024) got bump, roughness and
-  height maps from the game's own texture, because the user said they looked flat.
+  height maps from the game's own texture, because the author said they looked flat.
 - The rocks showed no change in the dark. The bumps (`ps_surface`) only shade relative to
   the frame's lights (`frame_lights`, the volumetric light's list), and those don't reach
   the rocks there. Rock and cliff textures (`material_rock`: "rock", "cliff" or "bluff"
@@ -3612,7 +3612,7 @@ opaque pixels 0.81 to 1.00; arcadefront 0.55, its lattice holes aside, and match
   Their parallax is 2.5 times deeper (`BL_POM_ROCK`). Other surfaces are unchanged.
   Verified: the runtime builds and links, and shader_test compiles all 5388 variants
   (0 failed). Not verified: the look in the game.
-- The user supplied a 2048×2048 picture for `rocka` (blurred correlation 0.994). It went in
+- The author supplied a 2048×2048 picture for `rocka` (blurred correlation 0.994). It went in
   as a replacement, and its bump, roughness and height maps were remade from it.
 - The beach tunnel got user-supplied 2048×2048 pictures for `stone/tnnlflra` (the cobbled
   floor) and `stone/tnnlwlla` (the rubble walls and plastered ceiling). Both went in as
@@ -3628,10 +3628,10 @@ opaque pixels 0.81 to 1.00; arcadefront 0.55, its lattice holes aside, and match
   it flipped to face outward, and the output keeps the game's clockwise winding with
   outward normals, as the other remodels do. Packed by `tools/prop_pack.py`.
   Collision is still the original shape. Not verified: the look in the game.
-  On the user's first look the parallax on top of the new shape was far too deep. Rock
+  On the author's first look the parallax on top of the new shape was far too deep. Rock
   drawn as a remodel now gets no parallax (and so no cavity shading), because its relief is
   in the geometry. Unremodelled rock keeps both.
-  The user found 20,000 triangles far too heavy. The cliff was remade at 3,998 triangles
+  The author found 20,000 triangles far too heavy. The cliff was remade at 3,998 triangles
   and 2,039 vertices, with the relief taken from coarser features (blur 6 instead of 2
   pixels) to suit the lighter mesh.
 
@@ -3655,7 +3655,7 @@ reactive mask for this case; FSR 4 (FSR4Metal) takes none. So one fix for both:
 - A frame whose world view has no pass after it drops its held draws, logged once.
 - Rain drawn through `d3d_render_draw_up` is not held.
 
-Verified: the runtime and boot build. Not verified: on screen (handed to the user). That
+Verified: the runtime and boot build. Not verified: on screen (handed to the author). That
 includes whether the drop textures are recognised at all; the log line
 "[metal] rain: N draws after the upscaler" shows they are.
   Seen in the game, the cliffs still smeared with parallax. Their texture stretches over
@@ -3695,8 +3695,8 @@ renderer draws it, using the held rain draws (previous section):
 - Only held draws are lit (`rain_now`). The splash rings keep their own picture.
 
 Verified: the runtime and boot build. The fixed-function shader with the variant was
-generated and compiled with Metal's runtime compiler. Not verified: on screen (handed to the user).
-- The user still saw big triangles on the cliffs, and the wall lamps standing off them.
+generated and compiled with Metal's runtime compiler. Not verified: on screen (handed to the author).
+- The author still saw big triangles on the cliffs, and the wall lamps standing off them.
   - The triangles: the game lights a static prop at its own corners, and the remodel took
     those colours blended across each original triangle. So a lamp's light still came out
     triangular. `prop_remodel.c` now smooths a relief remodel's byte colours (usage COLOR)
@@ -3712,7 +3712,7 @@ generated and compiled with Metal's runtime compiler. Not verified: on screen (h
     steps on the beach house and pier maps), `cliffb` 1, `cliffc` and `cliffd` none. The
     pins' distance to the surface changed by 1.8 units at most.
   - Remade at 3,999, 4,000, 3,999 and 3,999 triangles. Not verified: the look in the game.
-- The user still found the cliffs a mess, for two reasons.
+- The author still found the cliffs a mess, for two reasons.
   - The wide pins (40 and 96 units) left the original's big flat triangles around the steps.
     The pins now keep the surface within 12 units and fade out by 40.
   - The relief folded when thinned. Adjacent triangles met at a median of 25 degrees,
@@ -3726,10 +3726,10 @@ generated and compiled with Metal's runtime compiler. Not verified: on screen (h
 
 ## 2026-10-28: The rain found on the particle sheet
 
-The user's window run on sm_beachhouse_1 printed no "[metal] rain:" line, so none of the
+The author's window run on sm_beachhouse_1 printed no "[metal] rain:" line, so none of the
 rain work above was running. That includes the puddle rings and the held, finer, lit drops.
 The fingerprints in `wet_rain_texture` match the game's files, so the game had to be
-changing the pictures as it loaded them. Two headless runs (the user's go-ahead for each,
+changing the pictures as it loaded them. Two headless runs (the author's go-ahead for each,
 `BL_RAIN_TEXTURES`, debugging since removed) showed how:
 - No texture is ever 5x25 or a lone 64x64 ring.
 - The game packs the sprites its particle systems use into shared 256x256 A8R8G8B8
@@ -3754,18 +3754,18 @@ So, replacing the whole-texture fingerprints:
 - The puddle rings' "rain is falling" now means the rain sheet is drawn from.
 
 Verified: the runtime and boot build, and the sheet layout above, from the dumped sheet.
-Not verified: a run with the new recognition (handed to the user). The log lines to look
+Not verified: a run with the new recognition (handed to the author). The log lines to look
 for are "[metal] rain: the particle sheet with its drop at 0,0, splash ring at 56,0" and
 "[metal] rain: N draws after the upscaler".
 
-- Supplied pictures keep their own size. `tools/tex_pack.py` used to force every hires texture to the original's size times a power of two, so the user's 1440x2880 cliff picture went in at 1024x2048. A `-replace` picture now packs at its own size (rounded down to whole BC7 blocks, shape within 2% of the original's); upscales keep the power-of-two rule. The pier's cliffa (1440x2880), supports (1440x2912) and arcadefront (2912x1440) were reinstalled from the user's pictures at full size. The runtime loader already handled any size.
+- Supplied pictures keep their own size. `tools/tex_pack.py` used to force every hires texture to the original's size times a power of two, so the author's 1440x2880 cliff picture went in at 1024x2048. A `-replace` picture now packs at its own size (rounded down to whole BC7 blocks, shape within 2% of the original's); upscales keep the power-of-two rule. The pier's cliffa (1440x2880), supports (1440x2912) and arcadefront (2912x1440) were reinstalled from the author's pictures at full size. The runtime loader already handled any size.
 
 - Cliff remodels no longer come through the stairs. `tools/prop_pins.py` pinned each mounted prop at its origin only, so a long stairway or walkway was held at one point and the new relief pushed through the rest of it. It now samples every mounted prop's whole surface every 8 units (read with `mdl_extract.parse`) and keeps every sample within 24 units of the cliff, one per 8-unit cube; the other remodelled cliffs are left out so their joins still take the new shape. `rock_relief.py` finds the nearest pin with a KD-tree. Pins: cliffa 3526, cliffb 31, cliffc 170, cliffd 98. Under the pins the surface moves 0.1-0.6 units on average (at most 6, from thinning).
 
 ## 2026-10-28: The rain's flicker
 
-With the rain recognised, the user saw the whole picture flicker in a window (Quality
-upscaling, 3600x2025). A headless run on sm_beachhouse_1 (native size, the user's
+With the rain recognised, the author saw the whole picture flicker in a window (Quality
+upscaling, 3600x2025). A headless run on sm_beachhouse_1 (native size, the author's
 go-ahead) added a count every 100 frames. The rain was held in only 8, 6 and 45 of each 100
 frames, and never dropped. The game draws a frame's particles from one sheet together:
 drops, splashes and the mist's puffs in one draw, in depth order. `rain_kind` judged a
@@ -3783,9 +3783,9 @@ full-size drawing and the game's own drawing through the scaler.
 
 The six frames saved headless (600-605, native size) showed no flash, so the flicker
 needs the upscaled size to show. Verified: the build. Not verified: the window run (handed
-to the user), where the count should read close to 100 drawn.
+to the author), where the count should read close to 100 drawn.
 
-- Fine grain on cliffs. The cliff texture (now the user's 1440x2880 picture) is stretched over a whole cliff about 560 units tall, about 4 texels per unit, so close up each texel covers several pixels and the detail blurs. The surface variant (`ps_surface`) now reads the colour texture's own brightness 4 times smaller, over its local mean (the same read 4 mipmaps blurrier), and multiplies it in where the texture is magnified past a pixel (faded in from 0.7 to 2.5 pixels per texel). Brightness only, so the picture's colours and layout (the grass band) stay as they are. `d3d_ps_params.grain` (was padding): 0.8 for cliffs (`material_rock` 2), 0 for everything else.
+- Fine grain on cliffs. The cliff texture (now the author's 1440x2880 picture) is stretched over a whole cliff about 560 units tall, about 4 texels per unit, so close up each texel covers several pixels and the detail blurs. The surface variant (`ps_surface`) now reads the colour texture's own brightness 4 times smaller, over its local mean (the same read 4 mipmaps blurrier), and multiplies it in where the texture is magnified past a pixel (faded in from 0.7 to 2.5 pixels per texel). Brightness only, so the picture's colours and layout (the grass band) stay as they are. `d3d_ps_params.grain` (was padding): 0.8 for cliffs (`material_rock` 2), 0 for everything else.
 
 - Van (vw_bus) rebuilt and retextured. The smooth remodel (`prop_soft.py`) cannot round it: the van is flat panels whose normals average across corners, so curving puffs the roof up, and held back it changes nothing. New `tools/blender/prop_rebuild.py` (recipe `tools/props/vw_bus.json`, method "rebuild"):
   - each face is turned to match its own normals, then the imported normals are cleared;
@@ -3797,7 +3797,7 @@ to the user), where the count should read close to 100 drawn.
   
   Rejected: 48-sided wheels and 3-step rounding (10,679 triangles); collapse thinning of the whole van (dragged the texture across the window frames); collapse thinning of the interior alone (pushed the lining through the body).
   
-  The user's 2048x2048 `NewTex/vw_bus.png` is installed as `vw_bus-replace.png` and packed at 2048 BC7.
+  The author's 2048x2048 `NewTex/vw_bus.png` is installed as `vw_bus-replace.png` and packed at 2048 BC7.
 
 ### The Video tab's resolution kept after Apply
 
@@ -3824,10 +3824,10 @@ fewer than 4 frames uses at least its 3x3 spread, so freshly uncovered areas are
 and settled ones keep their detail. The history is clipped to 2 standard deviations of the
 3x3 mean instead of the min/max range (a range of one frame's noise pulled it about), and
 restarts only on a large cut. `BL_SSIL_BLUR` is now the filter's passes (default 4).
-The user's first window run showed black squares at the picture's corners: the gather leaves
+The author's first window run showed black squares at the picture's corners: the gather leaves
 a few pixels there not finite, which the old 2-pixel blur kept small and the new filter's
 30-pixel reach spread. The history and the filter now take such pixels as no light. The
-user's next run: the squares are gone.
+author's next run: the squares are gone.
 
 ### Upscaled intro movies
 `tools/movie_upscale.sh` decodes each Bink movie with ffmpeg, upscales its frames with
@@ -3884,7 +3884,7 @@ Save Game dialog's name field and the list's column widths in the wider panel.
 ### No stall after a menu closes
 
 After the options closed, the first frame with the world view took 3.8 seconds, all of it
-waiting for the GPU (`[hitch] frame 1239: 3847.7 ms ... waiting for the GPU 3785.1`; the user
+waiting for the GPU (`[hitch] frame 1239: 3847.7 ms ... waiting for the GPU 3785.1`; the author
 saw up to half a minute). The frame before it had no world view, so that frame was drawn at
 full size (`world_low` is set from the frame before) and the temporal scaler was made again
 for it ("MetalFX temporal scaler, 3600x2025 to 3600x2025"), then once more for the next
@@ -3902,16 +3902,16 @@ Verified: the runtime builds and the game links. Not verified in the game.
 
 ## 2026-10-28: The pier's smooth sand matches the supplied beach sand
 
-On the pier the beach sand (`ground/piersand`, the user's 2048×2048 picture with surface
+On the pier the beach sand (`ground/piersand`, the author's 2048×2048 picture with surface
 maps) met the smooth packed sand (`ground/piersandc`) and its wet edge
 (`ground/piersandcwet`), which had neither, so the seam showed. Both now have a 2048×2048
-`-replace.png` made from the user's piersand picture. Its fine detail (the picture less a
+`-replace.png` made from the author's piersand picture. Its fine detail (the picture less a
 48-pixel wrapping blur) is laid over each original's own broad colour, so the lighter dry
 and darker wet tones stay. They also have the piersand bump and height maps. The wet one's
 roughness is 0.6 times as rough, and it keeps its own alpha for the blend. tex_pack packed
 both as BC7.
 
-Not verified: in the game (handed to the user).
+Not verified: in the game (handed to the author).
 
 The smooth grey strip along the shore was a third texture, `blends/blend_pierc` (512×2048:
 piersandc four times down, correlation 0.96 per block, with an alpha mask). It now has a
@@ -3928,9 +3928,9 @@ given the surface variant. So they had no bumps and no added light from the fram
 see-through lightmapped draw (`metal_render.m`, `k->psv.surface`) gets the variant for its
 lighting too. Its facing attachment stays unwritten (`k->surface` 1), so the reflections
 read what is under it as before. Verified: the runtime builds and boot links. Not verified:
-in the game (handed to the user).
+in the game (handed to the author).
 
-The user found the line went away only with Ambient Occlusion off. The occlusion reads the
+The author found the line went away only with Ambient Occlusion off. The occlusion reads the
 depth buffer, and the see-through surfaces write none (`$translucent`). So it shaded the
 shore as whatever lay under it, and that step showed as a line along the edge of the
 opaque beach. In the world view, a see-through lightmapped draw with ordinary alpha
@@ -4022,7 +4022,7 @@ start with it ticked.
 
 ## 2026-10-28: No 4:3 menus
 
-The user wants no 4:3 anywhere. The main menu and loading screens are no longer narrowed
+The author wants no 4:3 anywhere. The main menu and loading screens are no longer narrowed
 to a centred 4:3 area with black bars: they fill the window's width, as the pause menu
 already did. Removed: the squeeze in `set_viewport` and `hair_capture`, `frame_squeeze`,
 `menu_bars`, the pause-frame flag that only served it, and the mouse mapping for it
@@ -4081,10 +4081,10 @@ now 1, 3, 9 and 27 sideways, and 1 and 3 up and down: each step's reads are no f
 than the streak before them is wide, so the streak is smooth. One more quarter-size pass.
 The threshold, strength and fade are unchanged. Not verified in game.
 
-## 2026-10-28: Road textures exported; the user's pictures for eight of them
+## 2026-10-28: Road textures exported; the author's pictures for eight of them
 
 All 36 road and street textures (asphalt, streets, kerbs, pavements, crossings, manholes)
-are exported to `build/textures/maps/roads` (`tex_extract.py --list ... --out`). The user
+are exported to `build/textures/maps/roads` (`tex_extract.py --list ... --out`). The author
 supplied pictures in `roads/ground/NewTex`. Eight went in as `<name>-replace.png` at their
 own size: ground/streeta, streetb, streetc, streete, ohstreeta (2048x2048), streetd
 (3072x1536), sidewalka (1440x2880) and ocemanholea (2048x2048; the file was spelt
@@ -4099,32 +4099,32 @@ own size: ground/streeta, streetb, streetc, streete, ohstreeta (2048x2048), stre
 The bump, roughness and height maps already made for sidewalka, streetb and streetc are
 from the old pictures. The layout is the same, so they still line up. Not verified in game.
 
-## 2026-10-28: The user's pictures for the bus stop bench and sign
+## 2026-10-28: The author's pictures for the bus stop bench and sign
 
 The textures of Santa Monica's street props are exported to `build/textures/maps/street_props`:
 the bench (`structural/santamonica/sanbench`), the bus stop sign (`sanbusstop`) and the
 lamp post beside each bus stop (`street/pierlightb/pierlightbsuper`). An exported
-`street/lamppost` turned out to be a different lamp. The user's 2048x2048 pictures for the
+`street/lamppost` turned out to be a different lamp. The author's 2048x2048 pictures for the
 bench and sign match the originals' layout and went in as `-replace`, packed at 2048x2048
 BC7. The bump and roughness maps from the pawnshop export are from the old pictures, in
 the same layout. Not verified in game.
 
-## 2026-10-28: The user's pictures for the outside of the diner
+## 2026-10-28: The author's pictures for the outside of the diner
 
-The diner's 16 outside textures are exported to `build/textures/maps/diner`. The user's
+The diner's 16 outside textures are exported to `build/textures/maps/diner`. The author's
 pictures for six of them went in as `-replace` at their own size and are packed as BC7:
 dinbasea, dintrimb and dinbmpr (4128x1024), dinwlla and the model roof (2048x2048, the
 original's alpha kept) and the model pillar (1440x2912). The picture for dintrima
 (2752x1536) is not the original's 4:1 strip shape, so it was left out. Not verified in game.
 The diner entrance's other textures followed (steps, door plate and handle, ceiling, porch
-light). The user's pictures for the steps, cemstepsa and cemstepsbtop (2912x1440, both 2:1
+light). The author's pictures for the steps, cemstepsa and cemstepsbtop (2912x1440, both 2:1
 like the originals), went in as `-replace`, packed as BC7. These steps are used on other
 maps too, so they change there as well. Not verified in game.
 
-## 2026-10-28: PBRify maps from the user's road and street pictures
+## 2026-10-28: PBRify maps from the author's road and street pictures
 
 Normal (`_n`) and roughness (`_r`) maps were made with PBRify_Remix's models from the
-user's `-replace` pictures, scaled to the game texture's size as before:
+author's `-replace` pictures, scaled to the game texture's size as before:
 - roads/ground streeta, streetb, streetc, streetd, streete, ohstreeta, sidewalka and
   ocemanholea, read as a tile so they repeat without a seam (sidewalka's height map too,
   as it had one);
@@ -4135,9 +4135,9 @@ maps of these names (made from the old pictures, in sm_asylum_1, sm_pawnshop_1 a
 sp_tutorial_1) were removed. Each now has one map, and it is the new one. About 7 s in all
 (a scratch script on chaiNNer's Python). Not verified in game.
 
-## 2026-10-28: more of the user's pictures for the diner entrance
+## 2026-10-28: more of the author's pictures for the diner entrance
 
-The user's pictures went in as `-replace`, packed as BC7:
+The author's pictures went in as `-replace`, packed as BC7:
 - `decals/damage/dinbrickb`, 4128x1024, with the original's alpha;
 - `metal/blackpaint_clr`, 2048x2048;
 - `plaster/ceilinga`, 2048x2048;
@@ -4149,7 +4149,7 @@ The old PBRify upscales of doorplate and ceilinga were removed, because tex_pack
 two upscales of one texture. dintrima's picture is still not the original's strip shape, so
 it was left out. Not verified in game.
 
-PBRify normal and roughness maps were then made from all 13 of the user's diner pictures,
+PBRify normal and roughness maps were then made from all 13 of the author's diner pictures,
 at the game textures' sizes, the same way as for the roads. Brush textures were read as a
 tile; models and the decal were not. The 26 old maps of the same names in other map
 folders, made from the old pictures, were removed.
@@ -4189,7 +4189,7 @@ Both are in `runtime/d3d9/metal_render.m`.
     and HUD.
   - The options box is in `bl_vgui.c` and its hint in `bl_options.c`. The Volumetric Light
     hint now mentions the beams.
-- Verified: builds and links. Not yet seen on screen. The user checks it in a window run
+- Verified: builds and links. Not yet seen on screen. The author checks it in a window run
   (the pier and Santa Monica's streets for the shafts, any conversation for the depth of
   field).
 
@@ -4219,7 +4219,7 @@ links, and `runtime_unit` passes 85 of 85. Not verified in game.
 
 ## 2026-10-28: dintrima built in code
 
-The user's picture for the diner's trim band `concrete/dintrima` never had the original's 4:1
+The author's picture for the diner's trim band `concrete/dintrima` never had the original's 4:1
 shape, so the texture is now built in code instead: `tools/tex_dintrima.py` (about 3 s)
 works from the original's layout at 8x (4096x1024).
 - The mouldings come from the original's median colour per row, sharpened.
@@ -4254,7 +4254,7 @@ not only in conversations.
   less than half a pixel of blur are passed through untouched.
 - The box's hint in `bl_options.c` describes both.
 - Verified: the shader compiles offline, and the build links. Not yet seen on screen.
-- **Changed after the user's run.** The lens blurred close objects whenever the focus was
+- **Changed after the author's run.** The lens blurred close objects whenever the focus was
   far, and did little in the distance. Play now blurs only what lies behind the focus:
   - Nothing out to twice the focus distance, then more up to ten times as far.
   - The most is 0.4% of the picture's height (`DOF_PLAY_MOST`), doubled while the focus
@@ -4315,7 +4315,7 @@ default, client `0x102CCDA8`), so the old `BL_FOV` never worked either. The play
 is now the one at 75. The slider runs from 65 to 110 (default 75), still a tick every
 5 degrees.
 
-**First-person body.** In the user's test, the back of the head and a shoulder showed
+**First-person body.** In the author's test, the back of the head and a shoulder showed
 while moving, and looking down showed through the body. Two changes:
 - The model is now placed under the camera, not at the player's interpolated origin,
   which trails the camera by a step while moving. It is set back along the view's yaw,
@@ -4330,7 +4330,7 @@ Not verified in game.
 
 ## 2026-10-28: Body's head hidden in first person; idle breathing always on
 
-**Idle breathing** is no longer a setting: the user did not want a box for it. The
+**Idle breathing** is no longer a setting: the author did not want a box for it. The
 Gameplay tab's "Idle breathing" box and its `IdleBreathing` value are gone. The breathing
 always runs on the player's own view. The Field of View slider moves up to where the box
 was.
@@ -4450,7 +4450,7 @@ look was there on the maps that rain, but its rough ground blurred the lamps awa
   the street.
 - The Rain Effects hint now says the streets keep a faint damp sheen on dry nights.
 - Verified: both shaders compile offline, the build links. Not yet seen on screen (the
-  user checks it in a window).
+  author checks it in a window).
 - Seen in passing: `+map sm_hub_2` straight from the command line crashed in
   `bl_hud_Ammo` (`gothic_field`), the HUD's ammo field. Not looked into.
 
@@ -4476,7 +4476,7 @@ fault in `gothic_field`, called from `bl_hud_Ammo`. The fault address was guest
 
 ## 2026-10-28: Lamp glints on wet ground; puddles in the road's cracks; two bugs that kept the streets dry
 
-The user saw no change on `sm_hub_1`'s streets after the rain work. A wet-mask debug view
+The author saw no change on `sm_hub_1`'s streets after the rain work. A wet-mask debug view
 (since removed) found two bugs behind it, both older than today's changes.
 - **Streets classed as trees.** `material_wet`'s soft words include "tree", and every
   "street" texture has "tree" in it (`materials/ground/streetb`, `streetc`, `streetdsan`).
@@ -4515,11 +4515,11 @@ The user saw no change on `sm_hub_1`'s streets after the rain work. A wet-mask d
   to the existing large noise puddles. The first version flooded nearly the whole road on
   `sm_hub_2`, so it now needs a texel 30 to 53% darker than its surroundings.
 - **Patchy wetness.** The ground's wetness now varies between 0.6 and 1 over a slow noise.
-- Verified headless, loading the user's autosave on `sm_hub_1` outside the diner. With the
+- Verified headless, loading the author's autosave on `sm_hub_1` outside the diner. With the
   camera fixed, the light list is the street lamps (spots of about 1e5 pointing down) and
   not the sky's 16 to 32 unit lights. The road is wet, and frame 600 shows a glossy
   pavement, a lamp's streak at the pole's foot and the road reflecting. `ssr_source` and
-  `wet_source` compile offline with no warnings. Not yet seen by the user in a window.
+  `wet_source` compile offline with no warnings. Not yet seen by the author in a window.
 
 ## 2026-10-28: Chord material maps for the Santa Monica streets (sm_hub_1)
 
@@ -4535,10 +4535,10 @@ Step 1 of the surface overhaul. Two material estimators were tried on the road t
 `tools/tex_chord.py` (new) made Chord maps for its wall, floor, ground, wood, metal, tile
 and asphalt textures: 259 of them, about 10 s each on the GPU, in batches under 10
 minutes. Each texture's `_n.png` and `_r.png` are replaced where the renderer already
-found one (so the height maps beside them stay paired), or written beside the user's
+found one (so the height maps beside them stay paired), or written beside the author's
 `-replace` picture, or in sm_hub_1. Copies of the same name in other map folders are
 removed.
-- **Pictures read.** The user's `-replace` pictures are read where they exist: the roads,
+- **Pictures read.** The author's `-replace` pictures are read where they exist: the roads,
   pavements and diner.
 - **Bumps.** Chord's bumps follow PBRify's convention (green down). They get the depth the
   right way round; PBRify had brick mortar standing out. They are about a third as
@@ -4554,13 +4554,13 @@ removed.
 **Setup.** Chord's code and model are the player's own downloads under `build/matai`
 (research-only licence; never committed). The code needs "cuda" changed to "mps". The
 model is gated on Hugging Face; it was taken from a public copy of the same file
-(camenduru/ubisoft-laforge-chord) after the user's account was granted access.
+(camenduru/ubisoft-laforge-chord) after the author's account was granted access.
 - Verified: the runtime builds, links, and runtime_unit passes 85 of 85.
-- Not verified in game. The user checks the Santa Monica streets in a window run.
+- Not verified in game. The author checks the Santa Monica streets in a window run.
 
 ## 2026-10-28: Streets wet only after rain has fallen
 
-**Why.** The user saw the hub streets shining like glass on a dry night. Two things did it:
+**Why.** The author saw the hub streets shining like glass on a dry night. Two things did it:
 the damp sheen on maps without rain, and Santa Monica's hub counting as a rain map
 (its entities hold a rain emitter, but rain falls there only part of the time).
 - **No damp sheen.** `WET_DAMP` is gone; `wet_on` is the Rain Effects box and a map that
@@ -4569,7 +4569,7 @@ the damp sheen on maps without rain, and Santa Monica's hub counting as a rain m
   the rain's particle sheet is drawn and falls with one of 120 s after. A map opened
   with rain falling in its first three seconds starts wet. Below 0.01, `wet_run` does
   nothing. Puddles fade in from half soaked to fully soaked (they needed full wet before).
-- **Lamp haze on the bulb.** The user saw the haze start beside some lamps' globes. The
+- **Lamp haze on the bulb.** The author saw the haze start beside some lamps' globes. The
   map's lights sit off the bulb: the pier-style lamps' (`pierlightb.mdl`) 10 units out
   along the arm, others' 21. Each bulb has a glow sprite (`env_sprite`, `glowa.vmt`)
   at its centre. `bl_bsp.c` (`snap_to_glows`) now moves a light onto its nearest glow
@@ -4577,9 +4577,9 @@ the damp sheen on maps without rain, and Santa Monica's hub counting as a rain m
   The baked lightmaps are untouched; the haze, glints and character lights follow.
 - Verified headless on the autosave (sm_hub_1, frame 600): the street is dry and matte
   again, as before the wet work. The log reports 170 lights moved. The rain case and the
-  haze at a lamp were not checked on screen (the user checks in a window).
+  haze at a lamp were not checked on screen (the author checks in a window).
 
-**Roads kept rough.** The user does not want smooth roads. Chord had made `ohstreeta`
+**Roads kept rough.** The author does not want smooth roads. Chord had made `ohstreeta`
 nearly glassy (roughness 0.10), and others smoother along worn tracks. `tex_chord.py` now
 squeezes the ground's roughness into 0.75 to 1 (`--ground-rough`): roads, pavements,
 kerbs, the ground and asphalt folders. The worn tracks still show a little, and the rain
@@ -4589,7 +4589,7 @@ verified in game.
 
 ## 2026-10-28: Depth for the roads (height maps and parallax looking down the street)
 
-The user wants roads with real depth, not a flat surface. The renderer's parallax
+The author wants roads with real depth, not a flat surface. The renderer's parallax
 (`ps_pom`) already gives surfaces with a height map depth: cracks and potholes sink, and
 raised parts hide what is behind them. The roads had no height maps, and the parallax
 faded out when the view was below about 14 degrees off the surface. That is how a road
@@ -4614,7 +4614,7 @@ is seen down a street.
   7184 shader variants with none failed (it does not cover the surface variant).
 - Not verified in game.
 
-**Road depth fixed after the first look.** The user's screenshot showed the road as
+**Road depth fixed after the first look.** The author's screenshot showed the road as
 spiky, stretched ridges with stepped layers, several times deeper than a pothole. There
 were three causes:
 - **Too deep.** Depth was a share of the texture's size, and road textures cover so much
@@ -4631,7 +4631,7 @@ Builds, links, runtime_unit 85 of 85. Not verified in game.
 
 ## 2026-10-28: Posters no longer flicker
 
-The user saw the posters on the Asylum's outside wall flicker in and out. Posters and
+The author saw the posters on the Asylum's outside wall flicker in and out. Posters and
 other decals are see-through lightmapped draws, so since the shore fix they also got the
 second pass that writes their depth (`overlay_depth`, dithered). Where two posters overlap,
 the later one's depth test hit the earlier one's depth. Since the dither pattern changes
@@ -4639,11 +4639,11 @@ every frame, it passed on some frames and failed on others. Decals are drawn wit
 bias (D3DRS_DEPTHBIAS / SLOPESCALEDEPTHBIAS) and the shore's sand is not, so a draw with a
 depth bias now skips that pass (`metal_render.m`). The wall under them has written its
 depth already. Verified: the runtime builds, boot links, and runtime_unit passes 85/85.
-Not verified: in the game (handed to the user).
+Not verified: in the game (handed to the author).
 
 ## 2026-10-28: Night mist outdoors
 
-**Why.** The user asked for a heavier night atmosphere outdoors: fog that hides the
+**Why.** The author asked for a heavier night atmosphere outdoors: fog that hides the
 distance and glows round the lamps.
 - **Night Mist** is a new box in the Enhanced tab's Lighting column (`BL_MIST`, registry
   `NightMist`, default on), with a hint in the options screen.
@@ -4657,7 +4657,7 @@ distance and glows round the lamps.
     map there is no mist, so rooms stay clear.
 - The mist hides what lies behind it in a dim amber-grey (0.17, 0.13, 0.085), the
   warm glow of a city's sodium lamps in smog. The first try was a cool blue-grey
-  (0.12, 0.13, 0.15); the user found it too cool. The lamps
+  (0.12, 0.13, 0.15); the author found it too cool. The lamps
   and windows light it `MIST_LAMPS` (0.5) times its density over the haze's own, and their
   haze dims with the mist between them and the camera.
 - Verified headless on the autosave (sm_hub_1):
@@ -4665,9 +4665,9 @@ distance and glows round the lamps.
   - The lamp at the corner throws a clear cone of light.
   - The street near the camera stays clear.
   - The shader compiles offline and the build links.
-  - The drift (in motion) and the frame-time cost were not checked. The user checks in a
+  - The drift (in motion) and the frame-time cost were not checked. The author checks in a
     window.
-- **Toned down after the user's first look.** Near the lamps the mist washed everything
+- **Toned down after the author's first look.** Near the lamps the mist washed everything
   out to a bright cream, and the people glowed white. Changes:
   - The lamps' extra light in the mist is now capped at four times the haze's own
     density, at `MIST_LAMPS` 0.35 (it was 0.5 with no cap, up to about 9 times).
@@ -4675,14 +4675,14 @@ distance and glows round the lamps.
   - Its density is now 0.0015 a unit.
   - Checked headless on the autosave: the far street fades to dark amber, the corner
     lamp's cone is soft, and nothing is washed out.
-- **The mist no longer touches the lamps.** The user had not asked for the lamps' haze to
+- **The mist no longer touches the lamps.** The author had not asked for the lamps' haze to
   change. The extra lamp light in the mist (`MIST_LAMPS`) and the mist's dimming of the
   haze are both gone. The lamps' and windows' haze is exactly what it was before the
   mist. The mist only covers the view with its own colour (one pass over the 16 steps
   for how much gets through). The shader compiles offline and the build links.
-- **Subtler.** The user wants a subtle night fog. Its density is down to 0.0008 a unit,
+- **Subtler.** The author wants a subtle night fog. Its density is down to 0.0008 a unit,
   so about half the view gets through 1000 units on the ground.
-- **Fizzle round the lamps; too faint.** At 0.0008 the user saw nothing, and there was
+- **Fizzle round the lamps; too faint.** At 0.0008 the author saw nothing, and there was
   speckle round the lamp heads. Cause: the height map holds the lamps' heads and arms, so
   the air just under them counted as under a roof and had no mist. The jittered steps
   then flickered between mist and none.
@@ -4891,7 +4891,7 @@ TAA now runs on every frame of the walk after loading.
 
 ## 2026-10-29: Options menu text a little bigger
 
-At the user's request (it read a little small), `bl_options.c`: setting labels 15 to 17
+At the author's request (it read a little small), `bl_options.c`: setting labels 15 to 17
 pixels (in the mockup's units), tabs 19 to 21, Cancel/OK 21 to 23, page buttons 19 to 21,
 values 26 to 29 in rows (30 to 33 in columns), the description's title 22 to 24 and its
 text 26 to 29, the page notes 24 to 27. The title stays 40. The main and pause menu's
@@ -4899,7 +4899,7 @@ items too (`bl_menu.c`), 30 to 33. Not yet seen in a window.
 
 ## 2026-10-29: Traced lighting keeps the game's decals and lit windows
 
-In the user's screenshots of the Asylum's street, Traced Lighting lost the lit windows'
+In the author's screenshots of the Asylum's street, Traced Lighting lost the lit windows'
 glow and the posters under the arches, and the facade looked flat: `bx_compose` replaced
 the colour with the surfaces' base texture times the traced light, and the base texture
 has none of what the game draws over or into the walls.
@@ -4919,7 +4919,7 @@ has none of what the game draws over or into the walls.
 
 ## 2026-10-29: Video tab holds the display settings
 
-At the user's request (Enhanced was getting full), `bl_vgui.c`: the Video tab now has,
+At the author's request (Enhanced was getting full), `bl_vgui.c`: the Video tab now has,
 under Resolution, Display Mode, Upscaler, Upscaling Quality, then the Frame Generation and
 HDR boxes. The upscaling drop-downs left the Visual tab and HDR the Enhanced tab's Camera
 column (its other boxes moved up a row). The two boxes are still made with the Enhanced
@@ -4938,7 +4938,7 @@ start (its description says so). `MTL_HUD_ENABLED=1` at launch still works with 
 
 ## 2026-10-29: Traced lighting adds shadows only
 
-The ratio relight above still looked worse than the game in the user's screenshot of the
+The ratio relight above still looked worse than the game in the author's screenshot of the
 Asylum: the facade washed flat, and the posters and ground-floor windows under the arcade
 lost again. The lightmaps already hold the lamps' shadows and the bounced light, and the
 traced lamps are only the 64 near ones, so inside the arcade (lit by lights not traced)
@@ -4992,7 +4992,7 @@ strong. Changes:
   shine bright), easing to at most 0.6.
 
 Verified: the runtime and boot build; the compose kernel compiles standalone. Not yet
-verified: how it looks (the user's test). The hard-edged stripes on the fences are not
+verified: how it looks (the author's test). The hard-edged stripes on the fences are not
 yet explained.
 
 ## 2026-10-29: Traced lighting is bounced light and traced AO, not a relight
@@ -5070,7 +5070,7 @@ Not verified: the look and the fps in the game.
 
 ## 2026-10-29: With traced lighting, the denoiser always upscales
 
-The user tested the denoiser at the window's own size (no upscaling, or Native), and the
+The author tested the denoiser at the window's own size (no upscaling, or Native), and the
 whole picture flickered. With MetalFX upscaling it was steady. So while Traced Lighting
 is on, the world view is drawn at Quality's size (2/3 of the window on each side) or
 smaller, and the denoiser always brings it up. This also applies when the upscaler is
@@ -5104,7 +5104,7 @@ Not verified: the look and the fps.
 ## 2026-10-29: Traced lighting keeps the chosen resolution; frames fail on the GPU
 
 - **Resolution:** forcing Traced Lighting to Quality's size (2/3) is undone. The world view
-  is drawn at the resolution the user chose (1920x1080).
+  is drawn at the resolution the author chose (1920x1080).
 - **What the flicker was:** the timing log showed every frame with the denoiser failing
   on the GPU (MTL4CommandQueueErrorDomain error 1, a timeout; MetalFX reports it twice a
   frame). It started as soon as the denoiser was made, even before the traced scene
@@ -5119,7 +5119,7 @@ Not verified: the look and the fps.
 
 **What went wrong in the window.** With every pixel traced, a frame took 48 to 55 ms of
 GPU time. In a window, 60 to 99 of every 100 frames failed on the GPU (a timeout). The
-picture broke up, and the user's Mac froze. Headless runs at the same cost never failed,
+picture broke up, and the author's Mac froze. Headless runs at the same cost never failed,
 so the window adds its own limit.
 
 **What the denoiser costs on its own.** Measured on the M4 Pro in a standalone program,
@@ -5168,7 +5168,7 @@ edges. The traced compute is still timed in two parts.
   - Temporal noise. Frame-to-frame change after aligning for the turn: 3.6 with traced
     lighting against 3.9 without in the alley, and 5.8 against 7.4 on the Asylum street.
     Standing still on the street: temporal std 0.79 against 0.55.
-- **Not verified:** the look in a window (handed to the user). GPU time is unchanged:
+- **Not verified:** the look in a window (handed to the author). GPU time is unchanged:
   headless 23-24 ms a frame at native 1920x1080, so 60 fps is still not met there.
 
 ## 2026-10-29: Traced lighting's GPU time split by stage; the 60 fps budget measured
@@ -5185,14 +5185,14 @@ edges. The traced compute is still timed in two parts.
   - MetalFX Quality (1280x720 to 1920x1080), traced on: 14.4 ms. Paths 1.65, world cache
     0.92, filter 0.83, neighbours 0.59, composite 0.33, surfaces 0.23.
 - So at native 1920x1080 the game alone already uses nearly all of a 60 fps frame on this
-  street, and traced lighting fits 60 fps only with upscaling. The user's window adds a
+  street, and traced lighting fits 60 fps only with upscaling. The author's window adds a
   few ms over headless (3600x2025 drawable, composited).
 - Light candidates per world cache cell halved (32 to 16): world cache 0.94 to 0.75 ms a
   frame at MetalFX Quality, with stillness unchanged (temporal std 0.59 against 0.63 over
   frames 880-887 at the Asylum). Halving the first hit's candidates (8 to 4) saved nothing
   (paths 1.79 against 1.78 ms: the rays are the cost) and was put back.
 - Headless at MetalFX Quality, traced on: 13.5 to 14.0 ms a frame. Not verified: the
-  user's window, where MetalFX upscales to the 3600x2025 window rather than 1920x1080.
+  author's window, where MetalFX upscales to the 3600x2025 window rather than 1920x1080.
 
 ## 2026-10-29: Traced lighting's fizz while walking, and lit areas going dark
 
@@ -5218,13 +5218,13 @@ while walking forward (W held), headless at upscaler none.
   Those lights are now made 20 times less likely, never left out.
 - Tried and taken out: holding each frame's light to 4 times its neighbours' mean. It wiped
   out light found by only a few pixels, and the near road went black for a frame.
-- **Not verified:** the look in a window at the user's frame rate. Headless frame captures
+- **Not verified:** the look in a window at the author's frame rate. Headless frame captures
   stall the game, so frames captured one after another have the camera jump far between
   them, which is harsher than real play.
 
 ## 2026-10-29: Traced lighting removed
 
-The user asked for traced lighting to be removed entirely. In their window it warbled,
+The author asked for traced lighting to be removed entirely. In their window it warbled,
 fizzed and flickered, the exposure kept shifting, characters showed broken triangles, and
 there were no visible reflections or bounced light. Real-time path tracing of this kind
 relies on a strong denoiser, and the Mac has none fast enough. MetalFX's denoised scaler
@@ -5251,7 +5251,7 @@ other effects are as they were before it.
 
 ## 2026-10-29: Traced lighting back as a test, denoised by Apple's MPSSVGF
 
-The user asked for a simple tracer run through Apple's MPSSVGF, as a test only. It is the
+The author asked for a simple tracer run through Apple's MPSSVGF, as a test only. It is the
 Enhanced tab's "Traced Lighting (test)" box (`TracedLighting`, `BL_TRACED`), off by default.
 
 - **What it does** (`runtime/d3d9/rt_trace.h`, `.m`, `.metal`): the map's lightmapped
@@ -5283,9 +5283,9 @@ Enhanced tab's "Traced Lighting (test)" box (`TracedLighting`, `BL_TRACED`), off
 
 ## 2026-10-29: The MPSSVGF traced lighting test removed
 
-In the user's window the test changed almost nothing (their screenshots on and off were
+In the author's window the test changed almost nothing (their screenshots on and off were
 nearly identical). That is what it was built to do: it traced the same lights the map's
-lightmaps were baked from, so it reproduced the bake. Removed at the user's request:
+lightmaps were baked from, so it reproduced the bake. Removed at the author's request:
 `rt_trace.h`/`.m`/`.metal`, the option and its box, the surfaces' colour as drawn
 (`base_texture`, colour attachment 4, `d3d_shader_variant base`),
 `BLCompute setAccelerationStructure`, the MetalPerformanceShaders link and the embedded
@@ -5305,7 +5305,7 @@ diner's and the roads' PBRify maps stay.
   piergalv and the chain-link fences are 0 to 0.005. The metal folder's textures take that
   value, so these read as paint. fireescape1ladder_clr is 0.76.
 - Not verified in game.
-- **Bare steel made metal again** (the user asked): `tex_chord.py` now keeps textures whose
+- **Bare steel made metal again** (the author asked): `tex_chord.py` now keeps textures whose
   name has brushed, galv, chainlink or elevdoor at a metalness of 0.8 or more
   (`BARE_METAL`), and `chord_metal.txt` was changed to match. Painted metal is unchanged.
 
@@ -5384,7 +5384,7 @@ tab's Lighting column (`RebakedLighting`, on until unticked; `BL_REBAKE` overrid
 
 ## 2026-10-29: SeedVR2 for map textures (first sample: the Asylum's red wall)
 
-The user wanted more detail in the pictures themselves, which Chord's maps do not give.
+The author wanted more detail in the pictures themselves, which Chord's maps do not give.
 SeedVR2 (ByteDance Seed's restoration model, through numz/ComfyUI-SeedVR2_VideoUpscaler,
 Apache 2.0) was tried on 8 textures at 2x:
 - Clearly sharper: tile patterns (bradfloora), brick, the scratched paint, the rug.
@@ -5392,7 +5392,7 @@ Apache 2.0) was tried on 8 textures at 2x:
 - Worse: rock (smoothed). The tiny, blotchy oven (256 px) kept its compression blocks.
 
 `tools/tex_seedvr2.py` (new) enlarges a map's brick, tile, plaster and carpet textures by
-default. It skips textures with the user's -replace pictures and textures of 1024 or more.
+default. It skips textures with the author's -replace pictures and textures of 1024 or more.
 - Each texture is wrapped around itself by an eighth of its size, enlarged, and trimmed
   back, so it repeats without seams. Without this, the edges jumped about three times
   more than inside the picture.
@@ -5401,7 +5401,7 @@ default. It skips textures with the user's -replace pictures and textures of 102
   `tex_pack.py` packs it with its colour fix.
 - It loads the model once per texture size.
 - Setup: `build/seedvr2` (the code, a uv venv and the 3B fp16 model with its VAE,
-  7.3 GB; never committed). It must run from the user's own Terminal, because the GPU is not
+  7.3 GB; never committed). It must run from the author's own Terminal, because the GPU is not
   reachable from the sandbox.
 
 First sample: `plaster/aswlla` (sm_asylum_1), 512 to 1024, in place of its 2048 PBRify
@@ -5413,7 +5413,7 @@ The slowdown on first stepping out into Santa Monica (`sm_hub_1`) was the Rebake
 bake: the street had no bake in the cache yet, so it baked on the GPU in the background, in
 pieces of 32768 luxels that each held the GPU for about 20 ms. For the 20 s it took, the
 game's frames waited behind it (headless, the GPU time per frame went from about 18 ms to
-40-90 ms; the user's window showed the same).
+40-90 ms; the author's window showed the same).
 - **Paced:** each piece now goes in slices of 4096 luxels, one command buffer each
   (`lm_bake.m`, `BAKE_SLICE`). While the game draws the world, the renderer ticks the bake
   once a frame (`bl_bake_world_frame`, from `lightmap_rebake_begin`) and the bake sends one
@@ -5448,7 +5448,7 @@ game's frames waited behind it (headless, the GPU time per frame went from about
 - About 80 s a texture in the Asylum (many get the model's extra four-step pass). Runs do
   6 per model load and stop starting new ones after 4 minutes, so each ends within 10.
 - First 6 of the Asylum (two ceilings, the arch, two walls, the door) packed and seen in
-  the game by the user: fine. 148 to go.
+  the game by the author: fine. 148 to go.
 
 ## 2026-10-29: Full-Size Textures option
 
@@ -5469,7 +5469,7 @@ original's GPU memory).
 
 ## 2026-10-29: Frame generation shown from its own thread
 
-The user reported that the Metal HUD never showed more than 60 with Frame Generation on.
+The author reported that the Metal HUD never showed more than 60 with Frame Generation on.
 In the window (sm_hub_2 autosave, 3600x2025 window, every effect on), `BL_PACING_STATS`
 counters showed the interpolator made its picture on 599 of 600 frames, but `present`
 asked for two drawables a frame on the game's own thread. With the layer's three
@@ -5501,7 +5501,7 @@ held the game well below the cap, so the pictures shown stayed near 60.
 
 ## 2026-10-29: The window drawn at the game's resolution
 
-At the user's request ("I've never played a game at retina resolution and never will"),
+At the author's request ("I've never played a game at retina resolution and never will"),
 the back buffer and depth are no longer made at the window's Retina pixels: they are the
 game's resolution (1920x1080 here), and macOS scales the window's picture to the screen
 with its usual smooth filter, as games under a compatibility layer at 1080p do. Removed:
@@ -5560,7 +5560,7 @@ Later that day, the door lookup kept a cache entry for every draw of 2 or 4 tria
 
 FSR 4 stopped being offered: the FSR4Metal folder next to the game's had been moved away,
 and when it came back (unzipped with Keka) macOS refused its library ("library load
-disallowed by system policy": the quarantine mark). At the user's request FSR 4 no longer
+disallowed by system policy": the quarantine mark). At the author's request FSR 4 no longer
 depends on that folder.
 
 - FSR4Metal's source, header, Apple's `metal_irconverter_runtime` header and its four model
@@ -5600,7 +5600,7 @@ The cause, found from a saved frame: the game adds the rain's colour to the pict
 
 ## 2026-10-30: Where a frame goes on sm_beachhouse_1 (investigation, no change)
 
-This is a 10 s `sample` of the user's own focused window, walking in the rain with frame generation off. The game thread is busy all the time, at about 17 to 37 ms a frame with 250 to 340 draws, and never waits for the GPU. Profiles of windows left in the background are not usable: macOS slows them down, and that makes AppKit's event handling look expensive.
+This is a 10 s `sample` of the author's own focused window, walking in the rain with frame generation off. The game thread is busy all the time, at about 17 to 37 ms a frame with 250 to 340 draws, and never waits for the GPU. Profiles of windows left in the background are not usable: macOS slows them down, and that makes AppKit's event handling look expensive.
 
 The stacks through translated code are partly cut off, so these shares are approximate:
 - **Translated game code:** about half, including the x87 helpers. The helpers alone are about a quarter (x87_fld_float 8%, fstp 4%, fmul 3%, faddp 2%, ...), mostly called from engine, MaterialSystem and StudioRender. See 2026-10-26: inlining them gained nothing, because the x87 stack lives in the `_cpu` struct. Making them faster would need a different translation that keeps the stack in registers.
@@ -5610,12 +5610,42 @@ The stacks through translated code are partly cut off, so these shares are appro
   - The prop and door remodel keys, and `rain_vary` (1.6%: NSData copies per copied vertex).
 - **Present:** about 3%. Event handling: under 1%.
 
+**Later that day: two of these made cheaper.**
+- **Textures the game keeps rewriting:** a probe in texture_of found unnamed textures the game rewrites every few frames without D3DUSAGE_DYNAMIC: one 512x256 (about 0.7 uploads a frame, the largest cost), one 512x128 and six 32x32 (two or three a frame each). Each upload hashed the whole top level and looked it up for an upscale, a name, materials and PBR maps. Now a texture whose top level is uploaded again within 8 frames, 3 times, counts as dynamic (`quick`, `top_frame` on struct obj): those lookups stop for it, and anything an earlier fill found is let go.
+- **Rain copies:** `rain_vary` grows the vertex and index copies once per draw and writes the copies in place, instead of one NSData copy and append per copied vertex. Same drops and copies as before (122 drops, 488 copies on the first held draw).
+- **The author's run after this:** no frame spends time on textures now. Frames are still the game's work and the per-draw handling; one frame in about four is a little longer and also uploads a texture, so it is probably the game redrawing that texture on the CPU.
+- **A crash in that run (fixed):** a segfault in `bl_client_BodyBones` at guest 0x6e8, just after a 1-bone model's header was read ("0 of 1 bones hidden as the head"), while a .38 was being loaded. When the player is drawn in third person, `bl_client_BodyShown` cleared `body_entity` but left `body_placed` set. A call with esi 0 then matched the cleared entity and read its bone matrices at 0 + 0x6e8. Clearing the entity now clears `body_placed` too, and the hook needs a body entity. Not reproduced since.
+- **A second focused profile** (15 s of the author's walk, 640 to 830 draws): x87 helpers 26% (x87_fld_float alone 8%), other translated game code about 45% (engine about 25%, client about 13%). The renderer's draw handling is 16%: setup_draw 8% (pipeline and shader dictionary lookups 1.4%, shader_function 1%, NSData keys 0.7%, setFragmentBytes, setFragmentTexture and setVertexBytes 1.6%), post_run 1.8%, the Metal draw calls 1%. Present is 3%. The HUD's health and blood vials (`vial` in bl_hud.c) are 1.8%: they are drawn again on the CPU whenever their fill or fade changes, which happens on most frames here. Textures and rain: well under 1% each.
+- **Per-draw work made cheaper (from that profile):**
+  - `pipeline`: a hash table in front of `pipelines` (`pipe_recent`, 4096 slots, keys hashed and compared in place). A draw no longer makes an NSData key or asks the dictionary; entries are never removed, as from `pipelines`.
+  - `shader_function`: each BLShader remembers its last two variants (`recent_v`, `recent_f`), so most draws skip the NSData key and the `variants` look-up.
+  - Constants: a draw uploads a shader's float constants only up to the last one it reads (`consts_used`), not all 256 (vertex) or 224 (pixel). The parser now marks shaders that read constants through an address register (`const_relative`); those, and the fixed-function stages, still upload them all.
+  - `hdr_headroom` asks the screen once a frame, not once a draw.
+- **The vials** (`vial_image` in bl_hud.c): the blurred boxes, the glass's roundness, its highlights and the liquid's wave are now worked out once per column or row, not per pixel, and the meniscus is skipped where it is under 1e-17. Checked against the old function at 1080 and 1440 lines, both vials, 21 fills and 3 fades: every byte the same, in 15% of the time.
+- **Checked:** one window run at sm_beachhouse_1. Characters, props, rain, vials and compass draw as before; no pipeline or shader errors.
+- **Profiled after** (15 s of the author's walk; 6% of it the game asleep in MsgWaitForMultipleObjects, its wait while the window is in the background, left out of these shares): the renderer's draw handling went from 15.7% to 13.6% of the game thread's work (setup_draw 7.7% to 6.2%, shader_function 1.0% to 0.2%), the vials from 1.8% to 0.1%, present from 3.3% to 2.3%. Still in the draw handling: the depth-state and sampler look-ups by NSData key (about 1.2%), look-ups keyed by NSValue in d3d_render_draw (about 0.8%), and new textures made in `spare_take` (0.5%): six 32x32 textures rewritten two or three times a frame need more spares than SPARE_MAX (64) holds, so the oldest are thrown out and new ones made.
+- **Those leftovers, done:**
+  - `struct lookaside` (`la_get`, `la_put`, `la_clear`): a direct-mapped table of recent look-ups in front of a dictionary keyed by bytes, so a hit makes no NSData or NSValue and asks no dictionary. In front of `depth_states`, `samplers`, `lightmap_pages` (`lightmap_page_of`, which also remembers textures that are not pages), and the hair, character, prop, remodel and brush swaps. Where a dictionary loses entries (`swaps_forget`, `lightmap_forget`) its table is cleared.
+  - Spares: SPARE_MAX 64 to 256, and each spare's kind (size, format, usage, swizzle) is read once when it is given up, so a take compares structs instead of asking every spare's properties.
+  - Checked: one window run at sm_beachhouse_1; lightmaps, remodels, characters, rain and the HUD as before.
+- **Profile 4** (the author's run) caught the pause and options menus for most of its 15 s, so it
+  is no comparison with profile 3. The menus held a steady 60; their backdrop (`bl_metal_backdrop`)
+  is CPU work but within the frame.
+- **Rain-sheet hitch:** the author's run showed 9 to 21 ms of texture work on each frame that logged
+  a new rain sheet. The game repacks its particle sheets as systems come and go, and each new
+  version had `rain_sheet_hires` build its 1024x1024 copy and mips on one core (about 14 ms
+  measured). Now the rows of each level run across the cores (`dispatch_apply`, the mips into a
+  second buffer instead of packed in place), and the last 4 copies are kept by the sheet's
+  `bl_tex_key` and drop place, so a sheet repacked to the same pixels costs a hash. Checked in a
+  scratch test against the old function on a random sheet: every level byte-identical, about
+  3.8 ms instead of 14. Not yet seen in a window run.
+
 ## 2026-10-30: Faster loading (file searches indexed, native zlib)
 
-The user reported 15 to 30 seconds per load from the main menu's Load Game. Measured
+The author reported 15 to 30 seconds per load from the main menu's Load Game. Measured
 headless and in a window on an M4 Pro, loading `autosave` (sm_pawnshop_1) from the main
 menu through the console: 5.8 s from the command to the first world frame (5.4 s in a
-window). The user's own window run showed the same, about 6 s. A 15 to 30 s load was not
+window). The author's own window run showed the same, about 6 s. A 15 to 30 s load was not
 reproduced.
 - **File searches:** the game's wildcard search (FindFirst/FindNext over its pack files,
   `bl_fs_FindMatch`) walked each pack's whole tree for every call: 86,000 calls and 188
@@ -5634,3 +5664,2354 @@ reproduced.
   (`QueryPerformanceCounter`, called millions of times) is about 6% of it. First visits to a
   map also compile shaders macOS hasn't cached yet (up to about 2.5 s, once).
 - **Not verified:** a load in a window after these changes; other maps' loads.
+
+## 2026-10-30: Audit fixes (renderer, Win32, input, tools)
+
+From the whole-repository audit of dce5f09. The lighting bake during play is left to the
+session working on it. The present thread's free-slot choice was already fixed in the
+working copy by another session (a free slot, not the next one round); what is new there is
+below.
+- **Present thread:** a 5-second wait that times out, a skipped picture (no drawable, or the
+  window's size or format changed) and a copy the GPU reports failed are now logged
+  (`metal_render.m`, `shown_thread`; skipped pictures at the 1st, 2nd, 4th, 8th...).
+- **MetalFX objects:** the temporal scaler and the frame interpolator being replaced are held
+  for FRAMES_IN_FLIGHT + 1 frames before they go (`fx_retire`), as FSR 4 already did: Metal 4
+  command buffers keep nothing alive.
+- **Live resolution:** a size larger than the game's own is no longer taken live (it changed
+  nothing: the world view is never drawn above the back buffer); the Video tab's restart
+  note shows instead (`bl_render_live_mode`).
+- **FSR 4's struct:** taken from `FSR4Metal.h` when third_party/fsr4metal is there, so the
+  two can't drift apart; the copy stays only for a build without it. `link_boot.sh` now
+  rebuilds FSR4Metal.o when the header changes too.
+- **PBRify maps loaded ahead:** let go after 120 s unused, as the upscaled textures' are.
+- **Frame Generation:** with `BL_FPS_MAX=0` it is off, as before; now the log says so once
+  and the option's description mentions it.
+- **x87 frstor:** it restored every register shifted by the saved TOP (the environment came
+  after the values). Now the environment first, then the values, each in its register. The
+  MSVC runtimes save the FPU around their math-error handler, so a domain error (acos just
+  over 1, log 0) inside a larger expression gave wrong results around it.
+- **D3D9 object table:** fixed blocks that never move, made and freed under a lock and read
+  without one; freed indices are given out again. Before, `realloc` could move the table
+  while a sound thread (Miles, Bink) looked an object up, and indices were never reused.
+- **Co-issued shader pairs (ps_1_x):** both halves now write after both read (the first of
+  a pair carries no co-issue bit; the translator now looks one instruction ahead). The
+  game's two such pairs were not affected.
+- **Win32:** `VirtualFree(MEM_DECOMMIT)` empties the pages (committed again they read as 0);
+  `FlushFileBuffers` calls fsync; `MoveFileA` across disks copies, as Windows does;
+  `FindFirstFile` leaves out `.DS_Store` and the `._` files macOS writes on exFAT;
+  `GetFileAttributesA` reports PATH_NOT_FOUND for a missing folder; `CreateThread` with a
+  0 reservation gets the 1 MB default stack; `MessageBoxA` answers with the box's default
+  button (IDYES for a Yes/No box) instead of IDOK for every kind.
+- **Keys:** Caps Lock is a press and a release on each change, with GetKeyState's toggle bit
+  from its light (it read as held while on, and the toggle bit was wrong every other time);
+  right Shift, Control and Option are the right keys; the ISO keyboards' top-left key
+  (UK, European) is the console key; keypad Clear is Num Lock and keypad = is
+  DIK_NUMPADEQUALS. When the message queue is full, a key or button going up takes the
+  place of the oldest auto-repeat or mouse move, so a release is never lost.
+- **Registry:** the save makes the data folder if needed, checks for write errors, fsyncs
+  before the rename and logs any failure.
+- **Compass:** an error in its Python other than the first NameError is logged once with
+  its traceback; the option's description says its quests are Santa Monica's for now.
+- **Tools:** `rebuild_all.sh` warns when it picks an Unofficial Patch 12.0 DLL and stops
+  when the modules 12.0 replaced come from both versions (`build/<m>/patch_version`);
+  `recompile_module.sh` stops on llasm's own failure, and with CODEGEN_ONLY when a hook
+  (`modules/<m>/*.sci`) is newer than the translation; `build_tests.sh` removes the old
+  pilot binaries before linking; the build lock also takes over a lock whose process
+  number now belongs to a process started at another time (when ps answers).
+- **Tests:** `tools/runtime_unit.sh` rebuilds the runtime when a source is newer, and runs
+  new checks: the x87 save and restore with 0 to 8 values live, a co-issued pair, Caps
+  Lock's state, and `tests/objects_unit.c` (the object table grown through several blocks
+  by one thread while three look objects up). The x87 and co-issue checks fail on the old
+  code. The always-passing stack guard check is gone (the memset is the check). 87 of 87
+  and 2 of 2 pass.
+- **README:** the effects table lists every option (HDR, Frame Generation and Metal HUD on
+  the Video tab), `BL_UPSCALER` lists `none`, the drop-downs are the Video tab's, and
+  `BL_FULLSCREEN` says the saved display mode wins once there is one.
+- **Left as they were:** SuspendThread (only reached with a Miles preference that is off),
+  TerminateThread, module detach at exit, the gamma ramp and user clip planes (each needs a
+  run in the game to see whether the game uses it), HeapDestroy (one shared guest heap).
+- **Not verified:** a run in the game window.
+
+## 2026-10-30: Compass error report crashed on a map change
+
+The first window run after the audit fixes crashed with a bus error in `bl_compass_draw`
+while sm_hub_1 loaded. The quest code had raised an error, and the new error report ran
+`import traceback`; the game ships no `traceback.py`, and the import's search inside the
+game's Python during the load jumped to a bad address. The report now uses only the
+built-in `sys` module: the error's type, value and innermost line number (checked as plain
+Python text). Runtime rebuilt and boot relinked; not yet run in the game window.
+
+## 2026-10-30: Translated code about a quarter faster (procs joined, x87 helpers inlined)
+
+The author asked for 60 frames a second without frame generation. Measured headless on the
+M4 Pro at sm_beachhouse_1 (about 925 draws, all CPU: the GPU waits on nothing), mean of
+frames 1000 to 1400: 28.5 ms a frame before, 21.9 ms after.
+- **Where it went** (10 s `sample` of the game thread, split by module with a link map,
+  `-Wl,-map,tests/boot.map` now in link_boot.sh): engine 25% plus 11% in x87 helpers it
+  calls, client 7%, shaderapidx9 5% (+4%), MaterialSystem, StudioRender, vampire 3 to 4%
+  each, the renderer and system code the rest. No hot spot: the top routine is 2%.
+- **Why:** SRW and llasm make each run of guest code between branch targets its own proc,
+  and every jump a tail call; the registers live in the CPU state, so each proc reloads
+  them and stores them back. The 2026-10-26 inlining and alias work gained nothing because
+  it worked one small proc at a time.
+- **Procs joined** (`tools/sr_merge_pass.cpp`, opt plugin, on the whole module before
+  llvm-split): a proc reached only by guest jumps (local, no address taken, no return
+  address pushed in the jumping block) is copied into each proc that jumps to it and the
+  jump becomes a branch; loops become loops. Entry points (routine starts, return
+  addresses, table entries, exports) are unchanged. Copies stop at 6000 instructions per
+  proc. Engine: 50,322 procs copyable, 118,686 jumps made branches; the pass takes 2 s.
+- **x87 helpers inlined and alias information on** for every module: SR's helpers are
+  linked into each part and inlined (formerly SR_INLINE=1, now always), with the alias pass
+  from 2026-10-26 (now `tools/sr_alias_pass.cpp`) saying guest memory and the CPU state
+  never overlap. Both plugins are built by build_tools.sh. A full CODEGEN_ONLY rebuild of
+  all modules takes about 1 min 45 s.
+- **Steps measured** (engine only first): joining 28.5 to 27.5; plus alias 26.7; plus
+  inlining 24.0; all modules 21.9.
+- **Tried and dropped: guest calls as native calls** (call/ret instead of push plus tail
+  call, so the host's return prediction would follow guest returns, with a next-proc slot
+  for returns that are not to the caller). It ran, but used more cycles (161 G against
+  154 G for the same 1400 frames): the M4 already predicts the indirect returns well, and
+  the native frames cost more. A first version jumped on at a mismatched return inside
+  the caller's frame and ran out of host stack; unwinding to the caller that expects the
+  return fixed that, but the cycles decided it.
+- **Checked:** sm_beachhouse_1 and sm_asylum_1 (with the bartender and the Elysium
+  message) headless, 1400 and 900 frames, exit 0, frames look right. Late runs were timed
+  while another session's MLX job held the GPU at 99%, so their times are not comparable.
+- **Not verified:** a window run; other maps; a long play session.
+- **What's left for 60:** the game's translated code is still about 70% of the frame; the
+  renderer's draw handling, Present and the Metal driver about 20%, all on the game thread.
+
+## 2026-10-30: All maps baked ahead of time, denoised
+
+The bakes the game ships with now exist: all 108 of the Unofficial Patch's maps (the copies
+the game loads; every one of Vampire/maps is overridden there), baked by tests/bake_maps into
+build/lightmaps (3.4 GB, game-derived: never committed). Same rays as before (512 bounce and
+128 sky rays a luxel, 16 shadow rays a light, 3 bounces).
+
+- Denoised with Open Image Denoise 2.5.0's lightmap filter (tests/lm_denoise.m), on the GPU.
+  Intel's own arm64 macOS build, unpacked into build/oidn and opened with dlopen; Blender's
+  copy has no lightmap filter weights ("unsupported combination of input features"). Each of
+  the four light sets (flat, three bump directions) is laid out face by face in an atlas
+  4096 wide, every face with a 3-luxel border of its own edge, filtered, and put back. The
+  per-face box blur the baker had (blur_face, BL_BAKE_BLUR) is gone; the bake tools denoise
+  instead, and the game never links the denoiser.
+- Slices are sized from the last one's time (about 0.1 s each, starting at 1024 luxels):
+  hw_hub_1 ran past the GPU's time limit with fixed 4096-luxel slices
+  (MTL4CommandQueueErrorTimeout). Timed slices also baked about three times faster.
+- Times on the M4 Pro: sm_asylum_1 16 s (11 s bake, 5 s denoise), the biggest maps (hw_hub_1,
+  sp_tutorial_1, near 8 million luxels) about 30 s. Four runs of under 9 minutes, one at a
+  time.
+- Checked: the Asylum's flat light before and after denoising, as pictures
+  (BL_DENOISE_DUMP): the grain gone, shadow edges and lamp glows kept, no light running
+  between faces.
+- Not checked: the bakes in the game (a window), on any map.
+- tools/build_tests.sh stops at shader_test (struct d3d_shader_variant has no `base` any
+  more, from other work), so bake_maps and bake_view were built with their own lines.
+
+## 2026-10-30: Renderer hot spots on the game thread
+
+A render thread was measured first and dropped: Metal encoding is about 5% of the frame, and
+most of the renderer's time is per-draw logic that reads guest memory, which would have to stay
+on the game thread anyway. The measured hot spots were fixed in place instead (sample at
+sm_beachhouse_1, 6950 samples on the game thread):
+
+- **Quest compass** (bl_compass.c, about 1.6%): the band and its edges, which do not turn with
+  the camera, are drawn once per size and copied in; the three fonts are made once per size;
+  and when the heading, the camera's place and the marks are all as last time, nothing is drawn
+  and compass_overlay reuses the last texture. Its texture ring now turns per new picture (with
+  one more texture than frames in flight), not per frame.
+- **Remodel size lists** (prop_remodel.c, about 1%): prop_remodel_listed and
+  prop_remodel_brush_listed scanned every listed mesh on every draw; they now binary-search a
+  sorted table of triangle counts.
+- **Lightmap pages** (metal_render.m): each texture's page is kept on its obj (`lightmap`),
+  replacing the NSDictionary and its lookaside, which missed often. d3d_render_free forgets the
+  page even for a texture with no GPU copy (before, its entry stayed under the freed address).
+  Static draws whose range was already read are found through lightmap_read_la before the
+  NSData key and NSSet lookup; it is cleared whenever a page's ranges are emptied or a page goes.
+- **Upload space** (upload): the chunk in use is kept in plain variables, so most calls are a
+  bounds check and a memcpy, without the NSArray lookups.
+
+Checked headless at sm_beachhouse_1 (1400 frames, exit 0): the frame matches apart from rain and
+the night mist. The mist differs because the saved options now have Night Mist off and the mist
+code changed in between (another session's work), not because of these changes. The gains are
+small, a few percent of the game thread in all; the timings could not be measured cleanly
+because another job was using the GPU.
+
+Left as they are: motion_keep's NSData keys and the 4 KB copy of each character draw's constants
+(about 0.5%), brush_key's sort and SHA-1 for draws of a listed brush size, and Metal's own commit
+in next_frame.
+
+## 2026-10-30: Bake fixes: light points inside things, props' bounce light
+
+Two faults found in the first bakes' Asylum bar (sm_asylum_1):
+
+- Light points sitting inside something (a stool's collision shape cutting into the bar's
+  base, panelling and trim brushes standing on walls) had every ray blocked and came out
+  black; the denoiser smeared them into ragged blobs. bake_direct now sends 64 rays from
+  each luxel and counts the ones that meet the backs of faces; past a quarter, the luxel is
+  inside, and takes the light of the nearest luxel on its face that is not (after the
+  direct pass and each bounce, so the bounces read clean light, and in the result before
+  denoising). Props' triangles now face out of their prop (by the sign of its volume; none
+  where the shape is open). In the Asylum about 194,000 of 983,000 luxels are inside,
+  nearly all of them behind detail brushes on walls and floors, never seen.
+- Props gave no bounce light back. A bounce ray meeting a prop's front now takes the
+  prop's colour (its textures' mean, grey 0.25 where not read) times the pass before's
+  light at the luxel the ray started from.
+
+Checked: the Asylum rebaked (2.8 s plus 1.5 s denoising); its brightness against 2004 is
+1.00 over the map (0.91 before); the stool blobs are gone and the shelf's clumps much
+smaller (build/compare_asylum/compare3_view*.png, zoom3_*.png). Then all 108 maps were rebaked
+with the fixes (the author asked for it): three runs of at most 8 minutes each (486, 484 and
+87 s), none failed, 3.4 GB in build/lightmaps; the first bakes were removed. Over all maps
+about 40 of 286 million luxels are inside something. Not checked: the bakes in the game
+window, and pictures of any map but the Asylum.
+
+## 2026-10-30: tests/bake_check: every map's shipped bake checked
+
+New tool, tests/bake_check (in tools/build_tests.sh): reads each map's shipped bake without
+the game or the GPU and compares it face by face with the map's own steady (style 0)
+lightmaps, leaving out faces with no open space in front or no light at all. All 108
+Unofficial_Patch maps in 13 s.
+
+Found: every map has a bake that matches it and loads. The median face is 0.6 to 1.6 times
+as bright as in 2004 on 99 maps. Out of range: ch_ramen_1 2.42 (also dark smudges round
+props), sm_medical_1 1.65, sm_oceanhouse_2 0.59, sm_bailbonds_1 0.31, sp_observatory_2 0.12,
+ch_temple_3 0.10, la_ventruetower_2 0.05, sp_endsequences_b 0.02, la_ventruetower_3 0.01.
+sp_genesisdevice_1 was black in 2004 (no steady light at all) and is lit, with streaks.
+Leads, not checked: ch_temple_3's and sp_endsequences_b's dark faces sit among lights with
+flicker or switch styles (1, 6, 32, 33), which the bake leaves out, yet their 2004 steady
+light is high; la_ventruetower_3's sit near steady red spots (style 0) that should reach
+them. The ~16,000 "black faces" over all maps (lit in 2004, under a twentieth of that now)
+are not sorted yet: many are likely covered by detail brushes, which the BSP tree leaves
+open. Finding the causes needs test bakes of those maps, not run (the author asks for each).
+
+## 2026-10-30: Causes of the out-of-range maps, found with test bakes
+
+Test bakes of the out-of-range maps (the author asked for them; none was shipped) found five
+causes, four in the bake and one in the checker. All are fixed in runtime/d3d9/lm_bake.m
+(and the checker's own light reach in tests/bake_check.m):
+
+- Water blocked light. The map compiler lets light through water faces (SURF_WARP, 0x8);
+  the bake treated them as solid, so lights under or beside water left rooms dark.
+- Brush entities cast shadows. The map compiler casts none from them (doors, func_brush and
+  the like); the bake did, which darkened faces behind and under them.
+- Spotlight falloff was wrong. The map compiler scales spot light by the cosine to the axis
+  (dot2) everywhere inside the outer cone and, between the inner and outer cones, also by
+  how far across the ring it is, raised to the light's exponent only when that is neither
+  0 nor 1. The bake used the exponent everywhere and left out dot2, which made exponent-0
+  spots far too bright (bail bonds) or too dark.
+- ch_ramen_1's world lights lump lists every light twice (the second half a copy of the
+  first), so it was lit double. Where the two halves match, only the first is used.
+- The checker read 2004's pure red samples (e.g. 19.95, 0, 0) as light. The map compiler
+  writes them on luxels inside solid; they are markers, not light. They are now left out,
+  and with them the "missing light" on the vt3 roof and others.
+
+sp_genesisdevice_1 is not dark in 2004 after all: its "missing" steady light was the red
+markers, and with the fixes its bake matches (see below).
+
+Test-bake medians (each face against 2004; 1.0 = as bright): sm_medical_1 1.23, ch_ramen_1
+1.07, sm_asylum_1 1.06, hw_warrens_2 1.00, la_ventruetower_2 1.03. The Asylum's look
+changes slightly with these fixes. Not checked yet: the remaining "shadowed" black faces
+(about 2,100 before the fixes) and the few styled or no-source ones; they need a rebake of
+all maps with the fixes and a new bake_check run (not run: the author asks for each bake).
+
+## 2026-10-30: SeedVR2 upscales for the Asylum, diner, roads and hub; PBRify replaced
+
+tools/tex_seedvr2.py (7B, 2x) was run over:
+- the Asylum's main room (walls, wood, concrete, curtains, lift, the stone floor and walls,
+  which the earlier folder list had missed) and its bar (counter, taps, tables, stools,
+  bottles, till): 59;
+- the diner, inside (sm_diner_1, newly exported with tools/tex_extract.py --map) and out:
+  80, glass and effects left out;
+- the roads (26) and street furniture (lamp posts, traffic lights, payphone, mailbox and
+  so on, 33);
+- sm_hub_1's building textures (building, brick, plaster, stone, concrete, metal, wood,
+  tile): 185;
+- every other texture that still had a PBRify upscale (Asylum props, sp_tutorial_1,
+  sm_hub_1, sm_diner_1): 119. PBRify is kept only for 5 effects/glow sprites and one glass
+  texture, which are not surfaces.
+
+512 SeedVR2 upscales in all; build/hires holds 587 textures in 783 MB. tex_seedvr2.py now
+also limits each model load to six 512x512 textures' worth of pixels (a 2048-wide texture
+goes on its own), so no run goes past 10 minutes.
+
+Not packed: microwaveblink and pedlight_flash (animated, 2 frames) and payphone01 (the
+game's file size does not match its header); they keep their originals. The PBRify copies
+of tile/tilea and laptop2 were removed: they were blocking the author's own pictures for
+those two (tex_pack refuses a name with two upscales).
+
+Seen side by side: smooth surfaces (walls, wood, props) keep their design and sharpen;
+gritty ones (asphalt, the speckled street bricks, the herringbone crossing, kerbs) come
+out smoother, with some cracks drawn in. Not checked in game.
+
+Then, at the author's request, all 108 maps were rebaked with these fixes (two runs, 490 s and
+93 s; the earlier bakes removed) and bake_check run again. Against the first check:
+maps whose median face is outside 0.6 to 1.6 times 2004's went from 5 to 1
+(sp_observatory_2, now 1.74; ramen, medical, bail bonds, Ventrue tower 2 and the end
+sequence are in range, sp_genesisdevice_1 1.00); medians now 0.76 to 1.74. Black faces
+2,270 to 780 (shadowed 2,103 to 652, no source 163 to 124, styled 3, skybox 1); hot faces
+465 to 476; speckles 1,401 to 1,096; nothing clipped. Not checked: why sp_observatory_2
+is now brighter, and the 652 shadowed black faces (looked at in a window by no one yet).
+
+## 2026-10-30: More bake causes: func_brush shadows, see-through materials, nodraw faces
+
+Test bakes (into a separate folder, build/tb, since removed; the shipped bakes untouched)
+of sp_observatory_2 and the maps with the most black faces found three more causes, all
+fixed in casts() in runtime/d3d9/lm_bake.m:
+
+- func_brush entities do cast shadows in this game's compiler. With no brush entity
+  casting, sp_observatory_2 came out 1.74 times as bright as 2004; with every func_brush
+  casting it is 0.99 to 1.01 (neither its disableshadows 0 nor 1 ones alone are enough).
+  Other brush entities (doors, physics boxes, breakables) still cast none; with all of
+  them casting the observatory's median face fell to nothing. Elsewhere this changes
+  little (la_ventruetower_3: 1 black face to 5).
+- Alpha-tested and translucent materials ($alphatest, $translucent in the .vmt, or in the
+  material a map's patch material includes) let light through, though the map's texture
+  flags often do not mark them (the warrens' grates, METAL/METALBARSA, METAL/WARR_GRATE,
+  and glass). New: bl_materials_see_through (bl_props.c, same file search as the props),
+  read into bl_bsp_texdata.see_through when the map is loaded with its props;
+  bl_bsp_world.model_class holds each brush model's entity class.
+- Nodraw faces (0x80) block nothing: under each sewer grate is the grate brush's nodraw
+  underside, which covered whole channels.
+
+Test-bake results, black faces (lit in 2004, under a twentieth of that now) before and
+after: hw_warrens_4 140 to 0, hw_warrens_3 118 to 3, hw_warrens_1 115 to 3, hw_ash_sewer_1
+35 to 8, ch_zhaos_1 32 to 0, ch_hub_1 19 to 13; sp_observatory_2 brightness 1.74 to 1.08.
+sm_asylum_1, la_hub_1 and la_ventruetower_3 are unchanged. The shipped bakes do not have
+these fixes yet: that needs a rebake of all maps (not run; the author asks for each).
+Then, at the author's request, all 108 were rebaked with them (481 s and 83 s; the earlier
+bakes removed) and bake_check run again. Every map's median face is now 0.9 to 1.3 times
+2004's (none outside 0.6 to 1.6); black faces 780 to 278 (shadowed 652 to 176, no source
+124 to 97, styled 3, skybox 2); hot faces 477; speckles 961; nothing clipped. Most black
+faces left: sp_giovanni_2b 24, sp_giovanni_2a 23, sp_giovanni_3 19, then 13 or fewer a map.
+Not looked at in a window yet.
+bl_bsp.h's structs changed, so the game's runtime needs its normal rebuild before it next
+runs with these sources.
+
+## 2026-11-01: The padlock rebuilt as a real one
+
+`models/scenery/misc/padlock1` (12 maps) is a jointed model: three bones (`shank`, `body`,
+`coll`) and an `open` sequence that swings the shackle out when the lock is picked. The
+remodel tools refused every model with more than one bone.
+
+- `tools/mdl_extract.py --jointed` (and `"jointed": true` in a recipe, read by
+  `tools/prop_pack.py`) takes such models in their resting pose. Nothing in the renderer
+  changed: `prop_remodel.c` already gives each new vertex the bone indices of the nearest
+  point of the original and interpolates the weights.
+- New `tools/blender/prop_padlock.py` (recipe `tools/props/padlock1.json`, method "build")
+  builds the padlock from scratch: an old lever padlock of two iron plates with rounded
+  outer edges around a set-in band, five domed rivets each side, a round keyhole boss with
+  the keyhole cut through, and a round steel shackle (12 sides) whose legs stand where the
+  original's do (x -2.0 and 2.38). The outline is a smooth curve thinned to 0.03 units (40
+  points). 1,910 triangles, 1,033 vertices, against the original's 428 and 394.
+- Its texture and envmap mask (`padlock1_spec`) are baked in Cycles from procedural
+  materials (dark iron and steel, green patina in patches, rust in hollows and spots, worn
+  bright edges) into `build/textures/maps/all/models/scenery/misc/padlock1/*-replace.png`,
+  1024x1024, packed as BC7 by `tools/tex_pack.py`. The mask is needed because the material
+  has `$envmapmask` laid out for the old UVs.
+- Every new vertex was checked against the original by the renderer's rule (nearest point
+  of the original's triangles, then that triangle's nearest vertex): all 204 shackle points
+  land on the original's shackle and all body points on its body. To get there the shackle
+  has no rings between the arch and its ends inside the body, the band reaches into the
+  plates, and the plates are 0.17 thick.
+- Blender's Workbench draws the game's clockwise winding as back faces, so preview renders
+  need a copy wound the other way; the remodel itself keeps the game's winding.
+
+Seen in the game (hw_sinbin_1): the log shows `padlock1/0.msh: 428 triangles drawn as 1910`.
+Not yet seen: how the shackle looks when it opens.
+
+## 2026-11-01: The door locks and the yellow dumpster rebuilt
+
+**Door locks.** `models/scenery/misc/lock/lock.mdl` and `lock_left.mdl` (39 maps) are the
+card-reader lever locks on doors, jointed like the padlock (one bone, `pCube1`, pivots at
+the lever's hub).
+
+- New `tools/blender/prop_doorlock.py` (recipes `tools/props/lock.json`, `lock_left.json`)
+  builds a steel plate with bevelled edges, a raised card slot, a dark glass reader panel in
+  a bezel, the status LED, a round rose, neck and cap at the hub, a lever with rounded
+  edges whose end turns back to the door, and a brass key cylinder with a keyway.
+  1,884 triangles and 962 vertices each, against the original's 332.
+- The LED keeps the game's `lockred` material, with its UVs inside the part of the texture
+  the game's red and green skins use, so the lock still turns green when opened.
+- The texture is baked once (`lock-replace.png`, 1024x1024) and both models share one UV
+  layout: `lock_left` is the same build with the lever mirrored about the hub after the bake.
+- Packed: `lock` mesh 0 304 -> 1768 triangles, mesh 1 (`lockred`) 28 -> 116; the same for
+  `lock_left`. Not yet seen in the game.
+
+**Yellow dumpster.** `models/scenery/trash/yellowdumpster/yellowdumpster.mdl` (47 placements in
+14 maps) was a 164-triangle box with flat cards for wheels.
+
+- New `tools/blender/prop_dumpster.py` (recipe `tools/props/yellowdumpster.json`) builds it
+  in the original's place and size: walls with thickness and rounded corners, cut to the
+  sloping top, a rounded rim, hollow fork-pocket sleeves at both ends, two ribs and two skid
+  rails, and four swivel casters (plate, fork and a 16-sided wheel).
+- It keeps the original's three materials. The rusty inside and underside (`rust1_clr`,
+  shared with the street trash cans) and the casters (`dumpsterwheel_clr`, shared with the
+  green dumpster) take the nearest UVs of the original's faces of the same material. The
+  painted outside gets a layout of its own, and the original's paint photo is baked onto it
+  (Cycles, selected to active) as `yellowdumpster_clr-replace.png`, 1024x1024. Copying the
+  nearest UVs onto the big painted walls stretched the graffiti across them, since each wall
+  spans several of the original's UV islands.
+- 892 triangles, 488 vertices (paint 136 -> 304, rust 12 -> 204, casters 16 -> 384).
+  Not yet seen in the game; the green dumpster (its own texture) is not done.
+
+## 2026-11-01: No light baking while the game runs; dry ground reflects a little
+
+**No light baking in the game.** The author's rule: no light baking of any kind while the game
+runs, and no bake runs at all unless asked for.
+- **Lightmap rebake:** `lm_bake.m` no longer calls `bl_bake_map` from the game. `bl_rebake_get`
+  only reads a bake made ahead of time (`bl_bake_shipped`, `build/lightmaps`, named by game
+  folder and map, checked by the map's size and a hash of its BSP header). A map with none
+  keeps its own lighting; with HDR on, its own samples still go in at full range. The
+  in-game pacing (`bl_bake_world_frame`) and the old `~/Library/Caches` store are gone.
+  `tests/bake_maps` can bake maps on the development side; it is not run (the author stopped
+  a run and had its 16 files deleted). No bakes exist, so every map shows its own lighting.
+- **GI light probes:** `gi_probes.m` no longer captures probes in the game. It only reads
+  `build/gi_cache`; a map with none has no GI.
+
+**Dry ground's reflections.** The author showed an alley with a fire and asked for a slight
+reflection on the ground, and on the streets under lamps. Only tile, wood and metal had a
+share of the screen-space reflections; streets only shone when wet.
+- `material_gloss`: dry hard ground (`material_wet` 2: streets, pavements, asphalt,
+  concrete) gets `DRY_GROUND_GLOSS` (0.05), so what is on screen (a fire, a lit window)
+  shows in it, blurred by its roughness.
+- Lamps out of the picture: with Reflections on, `wet_run` also runs dry, and `wet_main`
+  gives dry hard ground the wet ground's lamp glints, broad and faint (its own roughness,
+  at least 0.35, a dry surface's Fresnel, times `DRY_SHEEN` 0.35). Nothing is darkened.
+  The per-draw material class is now set with Reflections on, not only on rain maps.
+- **Checked:** builds; one headless run of sm_hub_1 ran with the changed shaders (the start
+  is a dialogue close-up, so the street was not in view). **Not checked:** the look, in a
+  window.
+
+## 2026-11-01: The street props rebuilt
+
+Following the yellow dumpster, the other common street props are built anew. New
+`tools/blender/prop_kit.py` holds the steps the build scripts share: load the extracted
+original split by material, give new parts the original's UVs (nearest, or worked out from
+the original's own mapping) or bake the original's picture onto new UVs, revolve a profile
+with its UVs, and write the remodel in the game's winding.
+
+- **Green dumpster** (`greendumpster`, 38 placements): the yellow one's model at 0.954 times the
+  size, so `prop_dumpster.py` takes `"scale"` and builds it the same way, its own paint baked
+  to `greendumpster_clr-replace.png`. 164 -> 892 triangles.
+- **Ribbed trash can** (`trashcan1_base`, `tools/blender/prop_trashcan.py`): a round tapered wall
+  with its fourteen ribs raised exactly under the painted ones (the wall's UVs worked out from
+  the angle and height as the original maps them, the ribs placed from the texture's six bars
+  per width), a rolled rim and foot ring, the inside and bottom on the original's mappings.
+  No new texture. 144 -> 2,650 triangles.
+- **Its lid** (`trashcan1_lid`, `prop_trashlid.py`): a dome in two tiers stepping up where the
+  texture paints its rings, a rolled edge, a strap handle with rounded edges. 100 -> 1,068.
+- **Brass hotel bin** (`fancy_trashcan`, `prop_fancytrash.py`): round, its four hoops raised where
+  the texture paints them, a smooth dome and a rolled lip round the opening; each part keeps
+  the v of the nearest point of its original piece (`prop_kit.along`). 394 -> 2,944.
+- **Newspaper boxes** (`newspaperall`, `prop_newsboxes.py`): each of the three cabinets rebuilt in
+  its own frame with rounded edges, raised doors, the window set in and the advert behind a
+  recessed frame where the texture paints them, rounded coin boxes and handles. Baked from
+  the earlier 2x upscale (moved to `build/props/.../newspaperall-seedvr2.png`, as two upscales of
+  one texture are refused) to `newspaperall-replace.png`. 672 -> 2,368.
+- **Hydrant** (`hydranta`, `prop_hydrant.py`): the barrel and its six nozzles and caps made round
+  in place: each part's axis found (the nozzles' by searching for the direction its points
+  fall into the fewest rings), its triangles joined back into quads, the edges round each
+  ring split twice and every point set on its ring's circle. The pentagon nuts and the bolts
+  stay. The original's texture and UVs are kept. 1,004 -> 2,188.
+
+The concrete bench and the street mailbox were tried with `prop_rebuild.py` (rounded corners
+only); the change barely showed, so they were left out. Nothing here is seen in the game yet.
+
+## 2026-11-01: The cafe chair rebuilt
+
+The cafe chair (`chaircafe`, 57 placements, `tools/blender/prop_cafechair.py`) is built anew. Its
+frame was seven five- and six-sided tubes with sharp bends. Each tube's rings are now found by
+walking in from one open end, one edge at a time. The ring middles give the tube's centre line
+and their spread gives its radius. The new tube follows that line, twelve sides round, its
+corners cut twice so the bends run smooth. The frame texture runs along it in u and round it
+in v, as before. The seat was a 16-sided disc. It is now a round steel tray with a rolled rim,
+the dark step, and a padded cushion with a soft edge and a slight crown. Each piece keeps the
+original's mapping, so there is no new texture. `prop_kit.revolve` now tells flat rings apart
+by radius when it picks a corner's ring. 544 -> 2,708 triangles. The back park bench (`bencha`)
+already has real slats and back bars, so it stays as it is. Not seen in the game yet.
+
+## 2026-11-01: The breakable crates rebuilt
+
+The breakable wooden crates (`break_crate`, 74 placements, and `break_crate_small`, 44: the same
+model at 0.813 times the size) are built anew by `tools/blender/prop_crate.py`. Each side used
+to be one flat panel under a frame. Now each side is a row of separate planks with gaps between
+them, and the planks run the way the texture's grain runs. The gaps sit on the darkest lines
+across each panel's picture, so they fall on the painted seams. The frame boards are butted at
+the corners as a real crate's are: the top and bottom run over the front and back, and those run
+over the sides. The cross boards stay where the original has them. Every board has eased edges,
+and a solid core underneath means no gap looks through the crate.
+
+New `prop_kit.plane_uvs`: each new face takes the mapping of the nearest original triangle
+facing its way, carried across that triangle's plane, so the picture lands as before and
+nothing stretches. There is no new texture. Original triangles drawn with far fewer texels than
+the rest (thin walls given a few rows of the picture) are not carried across to wider faces.
+Without that rule, the board edges picked up the texture's light and red border rows.
+240 -> 2,652 triangles each. Not seen in the game yet.
+
+## 2026-11-01: Surface depth (screen-space displacement), step 1: Santa Monica's brick walls
+
+The author wants walls and paving with real depth: bricks that stand out past a wall's edge
+and hide the mortar beside them when seen from the side. That is screen-space displacement
+(SSDM), new on the Enhanced tab as **Surface Depth** (`BL_SURFACE_DEPTH`, default on).
+- **Height maps for the brick walls.** `tex_chord.py --heights --only <names>` now also
+  makes height maps for walls named exactly. Chord's bumps blur bricks and mortar together
+  on small brick, so the brick folder's come from the picture (`height_from_bricks`). The
+  joints are found as thin lines, lighter or darker than the bricks, whichever repeats more
+  strongly row by row. Mortar is low, brick edges are a little rounded, and a fifth of the
+  height is Chord's. These were made from the upscale, so they are crisper: sm_hub_1's
+  building1door, floora, gangwlla, sewwllb and building/labldgbs09 (stone blocks, from
+  Chord's bumps), and sm_pawnshop_1's galbrcka, galintwndwa, wlla, wllar, wllb and wllbr.
+  All were baked with `tex_bake_maps.sh`. These walls now also get the existing parallax.
+  sm_asylum_1's doora was remade from its bumps, as before. The 22 brick textures in
+  sp_tutorial_1's folder have no Chord maps and were left out.
+- **What the surfaces write.** Variant surface 2 adds `[[color(4)]]` (`disp_texture`,
+  RGBA16F): the facing from the slope, and how far the surface stands out. That is the
+  height map where the parallax ended, times `BL_SSDM_WALL` (1.5 world units) or
+  `BL_SSDM_GROUND` (0.75), faded with the parallax's distance. It is attached with the
+  surfaces' facing (`enc_disp`, `pipe_key.disp`, the clear pipeline's bit 3).
+- **The pass** (`ssdm_run`, first in `post_run`):
+  - `ssdm_scatter` pushes each pixel out along its facing as a column, and offers its
+    colour to every pixel the column crosses on screen. Each offer is depth and source
+    offset packed in 32 bits, and an atomic min keeps the nearest.
+  - `ssdm_main` writes the winner's colour and depth over the picture, so the occlusion,
+    haze, depth of field and the scaler's motion all see the relief.
+  - Columns are kept within 24 pixels.
+  - The relief casts no shadows of its own.
+- `tests/shader_test.m` no longer sets the removed `base` variant field (it did not
+  build), and its lightmap variant is surface 2. It compiles 7184 variants, none failed.
+  The SSDM shader compiles with `xcrun metal`. Runtime builds, boot links, runtime_unit
+  87 of 87 and objects_unit 2 of 2.
+- Not verified in game.
+
+## 2026-11-01: The palm tree rebuilt
+
+The street palm tree (`palmtree`, 143 placements over 17 maps, `tools/blender/prop_palm.py`) is
+rebuilt. It is jointed: the trunk is bone 0 and each of the nine fronds has its own bone, so
+it sways in the wind. Each new point takes the bones of the original's nearest point, so every
+new frond stays close over its own original. No fronds are added, because a frond between
+two others would be torn between their bones. Each frond's flat card is fitted as a surface
+(a cubic spine and a quadratic sideways direction along the leaf picture's v). It is laid out
+again on a finer grid, its sides raised into a shallow V that dips towards the leaflets' tips,
+and it keeps the picture's own UVs. The trunk used to be three straight runs with kinks between
+them. It is rebuilt through the original's four rings of twelve points, Catmull-Rom between
+them, with its texture tiling as before. The foot and the crown are kept. 489 -> 1,398
+triangles.
+
+Also tried and left out: the police car with the bodies smoothed (`prop_soft.py`). It barely
+changed and warped the roof number. The street lamps (`streetlight`, `lamppost`) were already
+reworked earlier and look right. Not seen in the game yet.
+
+## 2026-11-01: The haven's television rebuilt
+
+The Santa Monica haven's TV (`tvmodern`, `tools/blender/prop_tv.py`) is rebuilt as a real set.
+Earlier remodels of the haven's furniture only smoothed it; from now on, props the player sees
+close up get real parts instead. The TV now has:
+
+- a bezel with rounded edges and a sloped lip round the screen;
+- curved glass set in behind the lip;
+- a chin that bows out, with a power button in its ring and a small light, both where the
+  texture paints them;
+- a parting line between the bezel and the back cover;
+- a back cover lofted through sections sliced from the original, tapering to the tube's
+  neck, with an inset back plate and a recessed connector panel;
+- a plinth on four rubber feet.
+
+In the haven a `func_monitor` (`tv_screen`) plays the news over the screen. So the glass's
+middle sits on the old screen's plane and its edges curve back: nothing stands in front of the
+old plane. Every face takes the mapping of the nearest original face (`plane_uvs`). 142 ->
+2,532 triangles. `prop_render.py` now takes `PROP_VIEWS` (azimuth,elevation pairs) and
+`PROP_SIZE`, for props that face away from the default camera.
+
+The small crate was rebuilt with the turning `plane_uvs`, like the big one. Both crates and
+the TV are packed (348 meshes, 0 refused). Not seen in the game yet.
+
+## 2026-11-01: The haven's laptop and coffee table rebuilt
+
+The Santa Monica haven has no desk: its computer is Carson's laptop (`laptop2clean`, a
+`prop_hacking`) on the coffee table. The executive desk, office chair and CRT monitor in that
+map belong to the news studio set that the TV camera films.
+
+**Laptop** (`tools/blender/prop_laptop.py`, jointed: the base, the lid and the latch are its
+bones).
+- Real keys stand in a recessed keyboard. There are 90 of them, found in the deck's picture:
+  rows by the share of keycap pixels across, then keys along each row. Each key is set out
+  through the deck's fitted mapping, so it stands on its own picture.
+- The touchpad is sunk into the palm rest, and its round button stands proud.
+- The speaker grille's three slots are cut in, and the quick-launch strip is raised.
+- Hinge barrels sit where the texture paints their covers.
+- The base has rounded edges and stands on rubber feet.
+- The lid is a wedge, thicker at the hinge, with its inner face, back and screen each fitted
+  as a plane. The screen is set 0.14 into the bezel. The bezel takes the inner face's own
+  picture, fitted directly, because the original's thin bezel strips are below the density
+  bar of `plane_uvs`. The latch is kept as it was. 200 -> 1,924 triangles.
+
+**Coffee table** (`tools/blender/prop_coffeetable.py`).
+- The frame is square tubing with rounded corners, swept along the original's top rectangle
+  and the two upturned U ends.
+- The shelf's rails are round.
+- The twelve slats were flat planes with no thickness; they are now real bars lying on the
+  rails.
+- There is a rubber glide under each leg.
+- 726 -> 2,664 triangles.
+
+Both packed (350 meshes, 0 refused). Not seen in the game yet.
+
+## 2026-11-01: Surface depth, step 2: relief shadows, mortar shading, more walls
+
+Follows step 1 (Surface Depth option, screen-space displacement on Santa Monica's brick
+walls and roads). All of this is part of the same option; nothing changes with it off.
+
+- Relief shadows: `ps_surface` marches the height map 10 steps towards the light, in the
+  surface's plane, and darkens what the relief hides (`BL_SSDM_SHADE`, 0.6). The light's
+  direction is the rebake's own (`_lmd`, Source's three bump directions) where the map has
+  it, else the frame's lights weighted by how much each lights the pixel. Fades out with
+  distance like the displacement.
+- Mortar shading: displaced walls (not the ground) get the cavity term at 0.35
+  (`BL_SSDM_CAVITY`); rock keeps its 1.
+- Posters, decals and smoke drawn over a displaced wall stay flat: alpha-blended draws write
+  only alpha into the displacement target (`disp_alpha` variant, pipeline `disp` 3: colour
+  kept, alpha scaled by 1 - source alpha), so a poster cuts the wall's displacement under
+  it instead of floating off the bricks.
+- Height maps for 37 more walls: 22 sp_tutorial_1 brick walls (from their pictures' joints)
+  and 15 Santa Monica stone walls (from their normals). `lawwlla`, `columna` and `wllkt`
+  were made and dropped: a blown-out patch and smeared bands. Brick height maps now keep
+  only joints that run along rows or down columns (`line_open` in `tex_chord.py`), which
+  removes the grime specks that would have shown as pock marks; all 32 brick maps were
+  remade with it (asylum `doora` stays on the normals method).
+- `tests/shader_test.m` covers the new variants: 7184/7184. runtime_unit 87/87.
+
+Not seen in the game yet.
+
+## 2026-11-01: Surface depth, step 3: flat stone faces, softer relief shadows
+
+From the author's first look (a Santa Monica stone wall): the stones stood out, but their
+faces looked melted and rippled, and the wall was too dark.
+
+- Stone walls' height maps now come from `height_from_stones` (`tools/tex_chord.py`), not
+  the plain normals integration: joints are where the height is below its middle, kept only
+  where they run as lines (rows, columns, 45 degrees for arches, `line_open` now takes a
+  diagonal), so each stone's face is flat with its edges rounded a pixel and an eighth of
+  fine grit. `--heights` uses it for the stone folder. Remade: sm_pawnshop_1 apawlla,
+  apawndwa, apawndwb, gal, galarch, galb, galdoor, galdoorb, galwndwa, galwndwb and
+  sm_beachhouse_1 warewllh. Trims (conftrima, giotrimd, lbtrima) and apadra stay on the
+  normals method: their mouldings aren't stones.
+- Relief shadows are softer: a part in the way darkens less the further along the ray it
+  is (a penumbra), and less when only a little higher than the ray; walls' shadows are 0.7
+  of `BL_SSDM_SHADE` (the ground keeps all of it).
+- shader_test 7184/7184, runtime_unit 87/87.
+
+Not seen in the game yet.
+- Later the same day: the author's second look was at the asylum's grey block wall,
+  `stone/wlla`, still rippled. Its height map (sm_asylum_1, from 2026-10-26) predates the
+  surface depth; remade with `height_from_stones`. The sm_pawnshop_1 and sp_tutorial_1
+  `stone/wlla_h.png` have no normal map beside them, so the renderer doesn't use them.
+
+## 2026-11-01: Surface depth, step 4: plaster, concrete and tiles
+
+The author picked five improvements; this is the first (the others, in order: puddles,
+rounded edges, neon light, lamp light shapes).
+
+- `height_from_plaster` (`tools/tex_chord.py`): from the Chord normals, the wall itself
+  flat, what is clearly raised or sunk (window frames, panels, mouldings) kept, and of the
+  finer detail only cracks, chips and holes, sunk. Plaster's lumps and swells are left out:
+  under the surface depth they stand up as a melted wall (as stone did, step 3).
+- Tiles from their joints (`height_from_bricks`, new `min_score`): only where the rows
+  repeat clearly (score 12); patterned or stained tiles are left out.
+- Wood is left out: Chord's bumps don't hold the boards' joints (tried: blotches and
+  grain grooves), so wood floors would come out blotchy.
+- Made 145, checked all on contact sheets, and kept 100. The 45 dropped were
+  pock-marked or streaky (grimy concrete, ceilings, sewer bases, patterned floors). Two of
+  those, sm_asylum_1 `concrete/wllb` and sm_pier_1 `plaster/giocryptwllb`, had normals-made
+  height maps from 2026-10-26, which were put back as they were. The other 2026-10-26 ones
+  in these folders (asylum `asceilinga`, `aswllc`, `pillara`, `wlla`, `wllb`, `tilea`) were
+  remade with the new methods.
+- No code change; `tex_bake_maps.sh` baked 102.
+
+Not seen in the game yet.
+
+## 2026-11-01: Puddles in any map
+
+The second of the author's five picks: puddles that stay, as after rain earlier in the night.
+
+- New option "Puddles" (`BL_PUDDLES`, Enhanced tab, Surfaces column, default on). The
+  rain effects' pass (`wet_main`) now runs in every map, not just those that rain:
+  `wet_on` is the pass, `wet_rains` the rain. On open, flat, hard ground (material_wet's 2,
+  under the sky by the existing height-map cover test), the lowest patches of the rain's
+  own slow noise (above 0.68, against 0.6 in the rain, so fewer) and the deepest cracks and
+  potholes where it lets them hold water are puddles: flat, smooth, reflecting through the
+  screen-space reflections, with the lamps' glints. Each has a damp rim (half wet); the
+  ground between stays dry. In a map that rains they stay once the rest has dried.
+- The wet_source MSL compiled with Metal's runtime compiler (the command-line toolchain is
+  not installed). runtime_unit 87/87.
+- The box sits at 576,365, one row under Surface Depth: not yet seen on the options page.
+
+Not seen in the game yet.
+- Later the same day: the author doesn't want a new menu setting for every change. The
+  Puddles box is gone; the puddles come with Rain Effects (`BL_WET`), whose description
+  now says so. `BL_PUDDLES` is no more.
+- Removed again, at the author's word: the puddles in any map looked randomly placed and
+  shimmered under the TAA. The rain effects are back exactly as before this entry (puddles
+  only where it rains).
+
+## 2026-11-01: Rounded edges
+
+The third of the author's picks: the brushes' razor-sharp outside corners (walls, steps,
+window frames) rounded on the screen. No new menu box (the author's rule): it comes with
+Surface Depth, whose description now says so.
+
+- `bevel_run` (new "rounded edges" section in metal_render.m), in post_run just before
+  `ssdm_run`, from the surface depth's facing target (each surface's facing from its
+  slope). Each pixel looks up to BEVEL_R (1.5) world units away, at most 10 pixels, in eight
+  directions for another face turned more than about 40 degrees that joins it with no gap
+  and falls away behind its plane: an outside corner only (inside corners, contact edges
+  and things in front of others are left alone). Within that distance its colour goes
+  halfway towards the other face's, read from as far across the edge, so the step becomes
+  a smooth turn, and nearest the edge it brightens by up to 18%, a thin line of light. It
+  fades out where BEVEL_R is under two pixels.
+- The MSL compiled with Metal's runtime compiler. runtime_unit 87/87.
+
+Not seen in the game yet.
+
+## 2026-11-01: The haven's sofa and chairs rebuilt
+
+- `tools/blender/prop_hotelchair.py` (recipe tools/props/chairfancyhotel.json, method build):
+  the chair as a real one. The back posts are lofted through measured sections and lean
+  back. The crest rail is swept along a serpentine top, its ends rounded. The front legs
+  taper. There are four seat rails. The seat cushion is crowned over a rounded trapezoid,
+  with piping round it. The shield back cushion is domed forward, with piping round it.
+  The wood grain runs along each piece and is kept clear of the texture's carved strip and
+  of the floor showing at its bottom. 406 -> 2,544 triangles.
+- `tools/blender/prop_couch.py` (recipe tools/props/couchfancyhotel.json, now method build,
+  replacing the soft one):
+  - Side frames: the sabre-legged frames are cut from 1.66 plank along the original's
+    outline, with the curves eased and the edges chamfered. Each scroll has a turned boss.
+  - Crest rail: the frames' top section is moulded round and swept across, its top arched.
+  - Front legs: tapering square posts stand in brass sabots, with a ring under each die and
+    a rosette on every die. The corner legs carry a second rosette on their outer side.
+    The corner legs now reach the floor (the original's stop 0.8 short).
+  - Rails: eased boards, with a bead under the front rail. The long rails are in halves,
+    because the original maps each half on its own; one board would run into photo junk.
+  - Bolsters: round, with ends gathered in pleats to a button and piping round each end.
+  - Seat: crowned, its front rolled over to an edge with piping along it, and rolling down
+    at the ends under the bolsters.
+  - Back: upholstered, its sides tucked into the frames, with piping under the crest and
+    down both sides.
+  - Fabric mapping: plane projections fitted from the original's faces. The bolsters wrap
+    three repeats round.
+  - Kept from the original: the back's rear panel and the arms' outer panels. Their
+    imported normals are cleared, because they came across reversed.
+  - 940 -> 4,858 triangles.
+- Packed with prop_pack (350 meshes, 0 refused). Not seen in the game yet.
+
+## 2026-11-01: Surface depth's on-screen push and relief shadows removed
+
+The surface depth's push (ssdm_run: each pixel pushed out along its facing on the screen,
+as columns scattered with an atomic min) flickered as the camera moved. First, dashed
+lines in a grid around the middle of the screen, from holes where neighbouring pushed tops
+landed over a pixel apart. Then the edges of doors, lamp posts and walls fizzled and
+smeared, as the columns pushed past a silhouette changed from frame to frame. Three
+attempts (unrounded depth, colour read between pixels, tops joined to their neighbours')
+cured the grid but not the edges, which can't be steadied with a forward scatter on a
+jittered picture. The push is gone: no scatter, no height in [[color(4)]] (only the facing,
+for the rounded edges), no BL_SSDM_WALL or BL_SSDM_GROUND. The relief's own shadows
+(ps_surface, p.shade, BL_SSDM_SHADE) are gone too: the author found their lines along the
+floor's seams ugly. Surface Depth is now the rounded edges and the walls' darker mortar
+(BL_SSDM_CAVITY); the bricks' depth is the parallax's, which is unchanged. The menu's
+description says so. shader_test 5388/5388.
+
+## 2026-11-01: Moving objects' own motion for the upscalers
+
+Only characters had their own motion vectors (2026-10-28); everything else had the
+camera's, so a swinging door, a rising lift or any other moving prop left a ghost trail
+behind it under MetalFX. Now every world view draw with a vertex shader is noted
+(`BLMotionDraw`, no longer only skinned ones). A rigid draw is drawn again in `motion_run`
+only when its model matrix changed since last frame (`motion_moved`): the matrix is taken
+from its constants as model-view-projection (c4..c7) times the inverse of the
+view-projection (c8..c11), in doubles, so brushes and props that use c4..c7 alone are
+covered too. Moved means turned by more than 1e-3 in any rotation element or shifted more
+than 0.1 units, and under 64 units (another copy of the model). What stands still keeps
+the camera's motion as before. The log says "[metal] TAA: moving objects' own motion, N
+draws" the first time one is drawn. The motion variant of all 860 dumped vertex shaders
+compiles. Not seen in the game yet.
+
+## 2026-11-01: The haven's bedside tables rebuilt
+
+The bedside table (`models/scenery/furniture/nightstandhotel`, five in sm_apartment_1) is now
+built new by `tools/blender/prop_nightstand.py` (recipe switched to `"method": "build"`).
+
+- The top's edge is moulded: a rounded lip, a shadow groove, a real row of beads in a groove
+  (the original paints them on a flat edge), and a fascia under them. The beads are mapped onto
+  the painted bead row, one painted bead on each, so the colour matches the shape.
+- The case has rounded corners, a small round at its foot and a cove up under the top.
+- The drawer front sits proud with eased edges and a low raised field; the knobs are turned
+  (rose, neck, domed mushroom head).
+- The legs have eased arrises and taper on their inner faces below the shelf.
+- The shelf is a frame of rails with rebated end rails, and the slats are real bars lying in
+  the rebates (the original's are flat planes).
+- The original's big faces (top, case, drawer) are drawn with fewer texels than its legs and
+  slats, so prop_kit's density filter skipped them and the slats' mapping was stretched over
+  the top. This script lets every original face count, since each new face lies on the one
+  it should take its picture from.
+- 350 -> 5,904 triangles (the beads are about 3,500 of them). Packed with prop_pack.
+  Not seen in the game yet.
+
+## 2026-11-01: The haven's desk rebuilt
+
+The executive desk (`models/scenery/furniture/desk_executive`, sm_apartment_1) is now built new
+by `tools/blender/prop_desk.py` (recipe switched to `"method": "build"`).
+
+- The top's edge is moulded with smooth curves (a round at the foot, a cove, a round back out,
+  a lip rounded onto the top) where the original has flat facets.
+- The plinth has a shadow gap at the floor and an ogee along its top, following its plan round
+  the knee.
+- The drawer fronts have eased edges, a moulded frame and a sunk panel; the bail pulls are
+  brass bars bowed out between oval roses.
+- The columns at the back corners are turned: base disc, torus, swelling lower shaft narrowing
+  to a collar, upper shaft, capital (the original's are six-sided).
+- The backs of both pedestals and the knee panel carry raised panels: a frame with its edge
+  eased, a small step, the field's bevel rising to the flat.
+- Every original face is allowed in the mapping (as for the bedside table).
+- 1,412 -> 8,868 triangles (wood 3,444, drawers 2,472, brass 2,952). Packed with prop_pack.
+  Not seen in the game yet.
+
+## 2026-11-01: The haven's wardrobe rebuilt
+
+`tools/blender/prop_armoire.py` builds `models/scenery/furniture/armoire/armoire` anew (recipe
+`tools/props/armoire.json`, method "build"). The original paints the doors, panels and carving
+on one flat front. Now:
+- The doors stand proud of the case, each a frame round a veneered panel with an arched head
+  and a stepped moulding down to the panel.
+- The carved spandrels over the arches and the scrolls in the panels' lower corners are raised
+  from the wood; an astragal covers the doors' meeting edges; a turned knob on each door.
+- The cornice and the waist are moulded round the case; the crest has ogee shoulders under a
+  bullnosed cap; the apron's scalloped edge is rounded over and its cartouche raised.
+- The original's turned legs and stretcher are kept (their imported normals cleared, as they
+  came across backwards).
+
+2,208 -> 7,934 triangles. Checked in close-up renders. Packed with prop_pack. Not seen in the
+game yet.
+
+## 2026-11-01: The rebuilt props slimmed
+
+Every prop built by a `tools/blender/prop_*.py` script through `prop_kit.finish` now has its
+flat areas merged before it is cut into triangles: faces lying in one plane (within half a
+degree) with one unbroken mapping become one, and points along straight edges are dropped. The
+shapes and pictures are unchanged. On top of that the densest curves were cut down where the
+difference can't be seen:
+- bedside table: beads of three rings, not four; 10-sided knobs; corners of two steps
+- desk: 12-sided columns, 8-sided roses, 6-sided bail wires; corners of two steps
+- wardrobe: 10-sided knobs; the apron's edge eased once, not twice; fewer rings in the scrolls
+  and the cartouche; corners of two steps
+
+| prop | before | after |
+|---|---|---|
+| desk_executive | 8,868 | 6,648 |
+| armoire | 7,934 | 6,682 |
+| nightstandhotel | 5,904 | 4,560 |
+| couchfancyhotel | 4,858 | 4,101 |
+| fancy_trashcan | 2,944 | 2,428 |
+| chaircafe | 2,708 | 2,186 |
+| trashcan1_base | 2,650 | 2,310 |
+| chairfancyhotel | 2,544 | 2,050 |
+| tvmodern | 2,532 | 2,162 |
+| palmtree | 1,398 | 1,202 |
+| trashcan1_lid | 1,068 | 986 |
+
+The crates, coffee table, news boxes, laptop and hydrant barely changed: almost every face of
+theirs has its own mapping. The dumpsters, door locks and padlock have their own writers and
+were already sized by tolerance. Bedside table and desk checked in renders. Packed with
+prop_pack. Not seen in the game yet.
+
+## 2026-11-01: Reactive mask for the MetalFX scaler
+
+See-through world draws (smoke, sparks, glows, the sprites added on with ONE or SRCALPHA onto ONE, and SRCALPHA/INVSRCALPHA draws that write no depth) now mark how much of each pixel they cover in an R8 reactive mask (`reactive_texture` in metal_render.m, colour attachment 5 of the world view's passes, keeping the most of any draw over a pixel), which MetalFX reads as `reactiveMaskTexture`. They move with nothing the motion vectors say, so the scaler used to blend them with its history and left blotches and trails in them; now it takes those pixels more from the current frame. The value is 0.9 times the draw's alpha, its brightness, or both (shader variant `reactive`). Lightmapped surfaces (decals, posters, glass in the map's walls) and characters and their hair are left out, since they stay put and keep their anti-aliasing. FSR 4 takes no mask, so the mask is only drawn with MetalFX (and with None, which is MetalFX at the resolution itself). Shaders without the variant are unchanged, so the macOS shader cache still holds them. All 304 pixel shader variants with the mask compile.
+
+## 2026-11-01: The haven's table lamp rebuilt
+
+`tools/blender/prop_lamp.py` builds `models/scenery/furniture/lampfancyhotel/lampfancyhotel` anew
+(recipe `tools/props/lampfancyhotel.json`, method "build"):
+- the painted vase turned smooth on a moulded foot, with a rolled brass collar over its mouth;
+- the socket as a shell with a groove and a rolled rim on a nut, its turn key on a stem; the
+  bulb rounded with its screw cap;
+- the shade given a wall's thickness and a rolled binding round both edges (the original is two
+  bare cones);
+- a brass harp holding the shade (the original's hangs on nothing): a saddle under the socket,
+  arms round the bulb, a washer, a turned finial and three spokes to the shade's top ring.
+
+The vase, foot, collar and shade keep the original's mappings exactly; the harp takes the brass
+strip. 610 -> 3,912 triangles. Checked in renders from above and below. Packed with
+prop_pack. Not seen in the game yet.
+
+## 2026-11-02: The fluted column and the slatted street bin rebuilt
+
+`tools/blender/prop_column.py` builds `models/scenery/structural/pillara/pillara` (the columns
+outside the Asylum) anew. The original is a thirteen-sided tube flaring in a plain cone at each
+end, its flutes only painted. Now:
+- the shaft has fifteen real flutes between fillets, lined up with the painted ones (five to the
+  picture's width, wrapped three times round), each ending in a rounded stop;
+- the base is a plinth, two tori and a scotia rising in a cove to the shaft;
+- the capital is an astragal, a neck, an ovolo and an abacus.
+
+78 -> 3,794 triangles.
+
+`tools/blender/prop_piertrash.py` builds `models/scenery/street/piertrash/piertrash` (the blue
+bin outside the Asylum) anew. The original paints the gaps on a solid fourteen-sided wall and
+cuts the top's gaps out of its picture. Now:
+- the can is 32 real slats between a foot band and a head band, the bag inside showing through
+  the gaps;
+- the flared top is 32 real slats on the same lines, up to a rolled rim;
+- the bag is the original's, kept as it is.
+
+248 -> 3,416 triangles.
+
+Both keep the original's mappings, so replacement pictures of the same layout still fit. Both
+checked in renders. Packed with prop_pack. Not seen in the game yet.
+
+## 2026-11-02: Moving objects' motion: solid draws only, matched to the nearest
+
+The moving-objects motion (2026-11-01) gave ghosting far worse than before in the Asylum, where dancers stand in the stage's light beams, with motion blur on. Two faults. See-through rigid draws (the beams, glows) were redrawn into the motion vectors too, though they own no depth, so where a beam's surface passed through a dancer or the floor it wrote its own motion there. And rigid draws were paired with last frame's by "the nth draw of the same model", but identical props and beams are drawn in another order as the view changes, so one took another's place and got a false motion up to 64 units. Both fed MetalFX and the motion blur. Now a rigid draw is only noted when it is not blended and writes depth, and it is matched to the nearest of last frame's draws of its model (`rigid_seen`, `rigid_last`). Skinned draws are unchanged.
+
+## 2026-11-02: Motion blur moved after the temporal scaler
+
+Moving things still left trails of copies behind them with motion blur on. The blur ran before the scaler (MetalFX or FSR 4), so its smear lay over still pixels whose motion vectors said nothing moved there, and the scaler kept that smear in its history frame after frame. The blur now runs on the scaler's result (`taa_out`, in taa_resolve), before the sharpening copy, view model and HUD. Its motion is still worked out at the world view's size (from `taa_mv` and `taa_z`) and the blur is drawn at the picture's size (`mblur_params` out and ratio), so it looks the same with or without upscaling. The motion blur shader compiles.
+
+## 2026-11-02: Reactive mask taken out again
+
+With the reactive mask (2026-11-01) the ghosting behind moving characters got far worse, worst where they stood in the Asylum's stage beams, which the mask covered. It stayed after the two motion fixes and with motion blur off. So the mask is gone again: no colour attachment 5, no shader variant `reactive`, no `reactiveMaskTexture` handed to MetalFX. The other changes stay: moving objects' motion (solid draws, nearest match) and the motion blur after the scaler.
+
+## 2026-11-02: The scaler's input made safe, and logged
+
+Black blotches with ghost trails at Jeanette's feet and on the closing lift door. A colour that is not finite (or below 0) in MetalFX's input spreads through its history as such a blotch, and this renderer has made non-finite pixels before (the haze, the gather). The world view now goes into the scaler's input through `taa_clean` (taa_source) instead of a plain copy: not finite becomes black, below 0 becomes 0, and the top is held at what a half float stores. The own-motion pass discards a motion that is not finite. Every 100 frames through the scaler the log says how many input pixels were not finite or below 0, and how many draws a frame got their own motion (and how many of those were moving objects), to show what MetalFX is given. The shaders compile.
+
+## 2026-11-02: Below-zero colours are HDR's; BL_TAA_DUMP
+
+The count from `taa_clean` found millions of input pixels below 0 every 100 frames and none not finite. Those are not faults: with HDR the tone map writes the colours outside sRGB as negative values on purpose (post_apply's clamp to -1). So `taa_clean` now keeps them down to -1, as the tone map gives them, and only makes non-finite pixels black; the log counts those alone. Clamping them to 0 had dulled the stage lights' colours and did not help the ghosting. New: BL_TAA_DUMP=n writes every nth scaler frame's input, motion (`taa_mv_show`: grey none, 16 pixels to full red or green) and result to BL_DUMP_DIR, over the oldest of 80 slots, to see where the ghosting comes from.
+
+### 2026-11-02 — The trails behind moving things were the occlusion's, not the scaler's
+
+The BL_TAA_DUMP capture of Jeanette walking into the Asylum lift showed the scaler's output
+matching its input almost everywhere (a few hundred pixels of 2 million differ much); the
+dark smears behind her boots and the streak down her leg were already in the input. They
+came from the ambient occlusion's own blend with last frame's (ao_history): it keeps 90% of
+last frame's, followed along the motion vectors, within a range widened by the occlusion's
+noise. The occlusion a moving foot or door casts goes with it while the floor or wall under
+it follows only the camera, so last frame's stayed behind for about ten frames. Now, where a
+neighbour's motion (16 taps, 3 and 8 half-resolution pixels out) differs from the pixel's by
+more than a quarter of a pixel, the range is this frame's 3x3 alone and this frame's weighs
+up to 0.5. Where no motion differs (a still scene, a turning camera) the blend is as before.
+
+### 2026-11-02 — Live lamps on the Asylum street (sm_hub_1), step 1
+
+On sm_hub_1, the street lamps now light the surfaces near the camera live, pixel by pixel,
+and cast sharp shadows. Before, all of their light was baked. The map gets a second bake
+(`bake_maps -l`, `Unofficial_Patch.sm_hub_1.bsp.live.bake`, 22 s), made once on the
+development side, never in play. It leaves out each lamp's light within its reach:
+`bl_bake_live_reach` is where the light falls to 0.02, capped by the lamp's radius. The light
+fades back in over the last quarter of that reach, and the left-out light still bounces.
+626 of the map's 666 point and spot lamps are lit live this way.
+
+The renderer (metal_render.m, the live lamps; d3d9_shader.c `bl_lightmap_live`, variant
+`live`) adds that light back per pixel. It uses the bake's own lamps, falloff, spot cones and
+bump directions, so the brightness matches the old bake. It now follows each surface's normal
+and bumps, though, and the lamps' shadows are no longer blurred into luxels.
+
+- **Shadows.** Each lamp has six views (R16F, 384 texels across, BL_LIVE_RES). They hold the
+  distance to the nearest caster: the map's faces as the bake has them, plus the props, with
+  the lamp's own fittings left out. Views are drawn once and kept. At most 24 lamps get new
+  views each frame, out of 160 slots.
+- **The live zone.** Within 1200 units of the camera (BL_LIVE_ZONE), surfaces use the live
+  bake plus the live light. Beyond that they use the full bake, blended over the zone's last
+  quarter. The zone shrinks so that every lamp it needs has its views ready, so no light is
+  ever missing. On a fresh map the zone grows outward as the views are drawn.
+- **Props' shadows.** The object shadows the props cast give way to these on live maps; their
+  views still shade the haze.
+- **Unchanged.** Characters keep the game's own lighting. Other maps have no live bake and
+  are unchanged.
+
+BL_LIVE_LAMPS=0 turns all of this off (for debugging). shader_test now also compiles the
+live variant (8082 compiled, 0 failed).
+
+Not yet verified: seen in a window.
+
+### 2026-11-02 — Live lamps made cheaper
+
+In the first window run the frame rate dropped a lot. The cause was the per-pixel loop: every
+lit pixel looked at every lamp near the camera, up to 160 of them. On sm_hub_1 only about 5
+lamps reach any one spot, 20 at most (a 626-lamp survey: reaches of 128 to 935 units, median
+192).
+
+- **The lamp grid.** Each frame, a grid of 24 x 24 x 24 cells round the camera (the zone plus
+  128 units) lists which lamps reach each cell. A pixel now looks only at its own cell's lamps
+  (buffer 8, `bl_lg`).
+- **The shadow views.** They draw only the casters near their lamp. The map's faces and the
+  props are each sorted once, when the map opens, into runs 384 units across, each with its
+  own bounds. A lamp's views draw only the runs within its reach (`live_chunks`).
+- **New views per frame.** At most 6 lamps get new views each frame, down from 24.
+
+shader_test: 8082 compiled, 0 failed. Not yet verified in a window.
+
+### 2026-11-02 — Live lamps timed
+
+Headless runs on sm_hub_1 at the start point, 1920x1080, BL_GPU_STATS=2.
+
+- **Scene pass.** About 8.4 ms with BL_LIVE_LAMPS=0 and about 17.6 ms with the live lamps on;
+  the other passes are unchanged. Total GPU time per frame goes from about 21.5 to about 30.7 ms.
+- **Where the extra time goes.** A temporary switch timed the parts:
+  - The live shader with no pixel lit live: about 11 ms.
+  - Live pixels without the lamps' light: about 13 ms.
+  - Everything on: about 17.7 ms.
+
+  So the lamp loop itself costs about 4.6 ms, even though a pixel's grid cell holds only about
+  2.6 lamps on average (10 at most).
+- **No effect on the time.** Two changes were kept but left the time much the same:
+  - Tighter culling: the exact distance to each cell, and spot cones.
+  - Rewriting the shader without local arrays.
+- **Also kept.** The shadow test now reads only the middle four texels where they agree.
+
+The live lamps add mostly sharper shadow edges over the scale-4 bake, which already holds the
+same lamps.
+
+### 2026-11-02 — Live lamps taken out
+
+The author saw little visual gain from the live lamps for the frame rate they cost, so they are
+gone entirely: the live bake, the `live` shader variant, the views, the lamp grid and the
+casters. The baked lighting on every map is as it was before them. `bake_maps` no longer
+takes `-l`. The helpers that only the live lamps used are back to private in lm_bake.m
+(`mirrored`, `casts`, `bake_lights`) or removed (`bl_bake_face_normals`,
+`bl_bake_live_reach`). The props' object shadows have their usual strength on every map again.
+The sm_hub_1 live bake file was deleted from build/lightmaps.
+
+shader_test: 7184 compiled, 0 failed. Not yet seen in a window.
+
+### 2026-11-02 — Real light in the bake, step 1 (sm_hub_1)
+
+Goal: a less flat street. A survey of sm_hub_1's 666 lamps, all already falling off with the
+square of distance, found two 2004 habits behind the even look:
+
+- **Hard edges.** vrad cuts each lamp off at its radius (128 to 512 units), which ends every
+  pool of light in a sharp ring. Now a point or spot lamp reaches twice its radius and fades
+  out smoothly over it, (1 - x^4)^2 (`BAKE_REACH`).
+- **Blue fill lights.** 195 dim blue or cyan lamps, about 28% of the map's light, were put in
+  by hand to stand for light bounced round the night street, because vrad's own bounce was
+  weak. The bake's three bounces give that light for real, so the blue lamps are turned down
+  to 35% (`BAKE_FILL_COOL`).
+
+Only sm_hub_1 was baked again (22 s). The other maps keep their bakes until this is approved.
+Over the whole map, the mean light went from 0.158 to 0.150 and blue over red from 0.69 to
+0.55. The old bake was kept outside the repository, to put back if the author prefers it.
+
+Not yet seen in a window.
+
+### 2026-11-02 — Real light in the bake, step 2: blue fill off (sm_hub_1)
+
+The author saw no difference from step 1 in a window. `BAKE_FILL_COOL` is now 0: the dim blue
+fill lights are left out of the bake entirely, and only its own bounces light the shade.
+sm_hub_1 was baked again (21 s); the other maps are untouched.
+
+Checked headless on the author's street save (`+load autosave01`, frame 900, through the
+Asylum's archway), before and after: the archway's stone, lit bright blue before, is now
+dark, with a faint teal from the neon windows' bounce. The lamp-lit street beyond looks
+the same. The pictures are in `build/relight/` (game-derived, not committed). Both earlier
+bakes are kept outside the repository. Not yet seen in a window.
+
+2026-11-02, later: the author objected that the light above the Asylum doors is real (step 2 cut every bluish light, real fixtures included). The original bake was put back; the street is as it was before step 1.
+
+## 2026-11-02 — Radiance cascades, tried on sm_hub_1 (BL_RC, off by default)
+
+Real-time traced light, by radiance cascades (metal_render.m, "radiance cascades"; lm_bake.m,
+bl_trace_build): screen-space probes with world-space hardware rays through the map, 6
+cascades, the same rays every frame (no noise, nothing settles). The map's surfaces for
+rays are built from the shipped bake as the map opens (no light is worked out).
+
+Tried three ways, each checked headless on the author's street save (`+load autosave01`,
+frame 900):
+1. Lamps traced as glowing balls, in place of the bake's light. Blotchy (a small lamp falls
+   between a cascade's rays), and where right it only repeats the bake, which already has
+   these lamps with ray-traced shadows. Dropped.
+2. Only what the bake leaves out: surfaces that glow (materials drawn unlit or lit from
+   within: signs, lit windows), their light added onto what it falls on. The world's 139
+   glowing faces and the static props' glowing meshes (76,232 triangles, read from the
+   models with their texture coordinates, bl_props_glow) with small copies of their 50
+   textures read from the game files (bl_glow_read), so each glows its real colour where
+   its texture's alpha says.
+3. Result: works, but from the save's spot there is almost no glowing surface near enough
+   to show; the picture is all but the same as before. Not a visible improvement.
+
+Left in, off by default (`BL_RC=1`, `BL_RC=show` for the traced light alone, `BL_RC_GLOW`
+its strength). Not seen in a window. Material flags gained the glow kind and base texture
+(bl_materials_see_through, texdata glow / texture / glow_texture).
+
+## 2026-11-02 — Real light in the bake, step 3: stronger lamps, every fixture kept (sm_hub_1)
+
+Step 2 cut every bluish light, the real lamp over the Asylum's doors with them. Now a light
+is told apart by whether there is anything there to give it off (bl_bsp_worldlight's
+`fixture`): a glow sprite (env_sprite with a glow material) or something that glows (a
+glowing world face or static prop part, bl_glow) within 48 units. Lamps with a fixture
+shine 1.5 times as strong (`BAKE_LAMP`); bluish lights with none (the hand-placed fill)
+are off (`BAKE_FILL_COOL`); the rest as they were. On sm_hub_1: 378 lamps with fixtures,
+90 bare blue fills off. Baked again in 21 s.
+
+Checked headless on the author's street save (`+load autosave01`, frame 900): the archway
+keeps its blue light from the door lamp; the pools under the street lamps are brighter and
+the road between them darker. Stills in `build/relight/` (lamps_before_after.png,
+lamps_street_closeup.png; game-derived, not committed). The original bake is kept outside
+the repository. Not yet seen in a window. Test tools now link zlib (bl_props.c reads the
+glow textures with it).
+
+## 2026-11-02 — Live lamps with ray-traced shadows, step 1 (sm_hub_1)
+
+The lamps' light now falls each frame instead of being baked, so characters cast real
+shadows from every lamp around them and surfaces shine as the camera moves. Part of the
+"Enhanced" shadows choice with the rebaked lighting (`BL_LIVE_LAMPS`, default on;
+`BL_LIVE_LAMPS=show` shows the lamps' light alone, `BL_LIVE_LAMPS_SPEC` and
+`BL_LIVE_LAMPS_SOFT` set the shine and the shadow softness). No new options box.
+
+- Bake (`lm_bake.m`, `tests/bake_maps.m`): each bake also writes the light less the lamps'
+  own (`<map>.bounce.bake`). The lamps are the steady point and spot lights with a fixture
+  you can see (`bl_bake_lamp`: 378 on sm_hub_1); the hidden fills stay baked. Their light
+  still bounces in the bounce file. The direct pass runs twice, once with every light and
+  once without the lamps. sm_hub_1 baked again (20 s, denoised 6 s). `bake_maps` bakes a
+  map again when its bounce file is missing.
+- Renderer (`metal_render.m`, "live lamps"): with the bounce file there, the lightmap pages
+  take it (`rebake_mode`), and `lamp_main` adds each lamp's light per pixel on the map's
+  lightmapped surfaces. It uses the bake's own falloff, reach and strength, the surface's
+  facing with its bumps, and a shadow ray to a point on a small ball round the lamp (new
+  each frame, for the TAA). The rays are stopped by the map, its props and the characters.
+  Lamps are culled per 16 x 16 tile. The lamps' shine is added too (GGX). The result is
+  added in the picture's decoded light, as the game's shaders encode the lightmap.
+- Characters (`d3d9_shader.c` variant `capture`): each frame the skinned draws are drawn
+  again with no rasterizing, writing their world positions. A ray tracing structure is
+  built from them (168 draws, 65,810 triangles on the save). The game's own character
+  shadows (shadow atlas receivers) and the object shadows are not drawn while this is on.
+  Moving physics props lose the game's shadow; their live shadow is not done yet.
+- `BLCompute` builds acceleration structures, and compute passes wait at that stage too.
+
+Checked headless on the street save (`+load autosave01`, frame 900, stills in
+`build/relight/live0`, `live1`, `lshow`; game-derived, not committed). With the lamps live,
+the picture's brightness matches the bake within a few percent (the maths is right). The
+lamps-alone view shows the pools, the archway's blue door light and the characters'
+shadows on the pavement. The lamp pass is a small part of the frame's GPU time. In a still
+it looks close to the bake, because the lamps are the same; what is new shows in motion:
+the characters' shadows from every lamp, and the shine. Not yet seen in a window. Only
+sm_hub_1 has a bounce file; other maps are unchanged.
+
+### Options: "Raytraced" shadows choice
+
+- The Visual tab's Shadows drop-down now has "Raytraced" after "Enhanced"
+  (`runtime/bl_vgui.c`). Both run Soft's `cl_v_shadows 3`. "Enhanced" is the renderer's
+  shadows as before. "Raytraced" is those plus the live lamps, saved as the renderer
+  setting `RaytracedShadows` (`BL_LIVE_LAMPS`, `BL_EFFECT_RTSHADOWS`). It is off until
+  picked. Any other choice turns both off. Added a line to the Shadows hint.
+- Verified headless: `BL_LIVE_LAMPS=1` turns the live lamps on through the setting, and it
+  runs clean on the street save. Not verified: picking it in the options screen in a
+  window.
+
+## 2026-11-02: The street mailbox rebuilt
+
+`tools/blender/prop_mailbox.py` builds `models/scenery/street/mailbox/mailbox` (the blue mailbox
+in the Santa Monica hub) anew. The original is the same box in flat facets, its seams, rivets and
+lock only painted. Now:
+- each end cap is a raised rim with a rolled edge round a recessed panel, the panel in three
+  sheets lapped where the picture draws its seams; the arch is a true half circle, and the legs'
+  brackets curve;
+- rivet heads run down the caps' flanges and along the foot of the panels, where the picture
+  paints them;
+- the roof is truly round, its edge over the drop opening is rolled, and the hopper's front lip
+  is beaded;
+- on the plain side the logo band stands proud as its own sheet; on the door side a groove parts
+  the plaque from the door, and the door's lock is a real boss on the painted one;
+- a bent pull handle sits on the hopper's back wall, and foot plates with bolts sit under the
+  legs.
+
+216 -> 2,762 triangles, about half of them rivets. It keeps the original's mapping, so a
+replacement picture of the same layout still fits. Checked in renders. Packed with prop_pack. Not
+seen in the game yet.
+
+## 2026-11-02: Raytraced reflections
+
+A new box on the Enhanced tab, "Raytraced Reflections" (the renderer setting
+`RaytracedReflections`, `BL_RT_REFLECTIONS`, `BL_EFFECT_RTREFL`). It is off until ticked, and it
+works only with "Reflections" on. It sits under Rebaked Lighting in the Lighting column, and it
+has a hint.
+
+When it is on, the reflections' rays go through the map's ray scene (`bl_trace`: the world,
+displacements, brush entities, props, and this frame's characters from `lamp_chars`) instead of
+being searched for in the screen's depth. A new kernel (`rtr_trace` in `metal_render.m`) takes
+`ssr_trace`'s place. It works on the same pixels, takes the same facing, and writes the same two
+outputs, so the filter, the blend over frames and `post_apply` stay as they were.
+- **What the ray hits is on screen** (its depth there within about 1%): the hit takes the
+  picture's colour, lit as drawn this frame.
+- **What it hits is off screen or hidden:** the colour is worked out from the map instead.
+  - A world face gives its texture times the bake's light at that point. The texture is a 64 x 64
+    copy with levels, blurred to the ray's width. This matches how the game's shaders light a
+    lightmapped surface.
+  - A prop gives its colour, and a character gives a dark grey. Each is multiplied by the light
+    where the ray started (the picture divided by the surface colour there).
+- **What reaches the sky or nothing** keeps the game's cubemap.
+
+`bl_trace` gained:
+- `tri_tex`: for each triangle, its texture coordinates from the face's texture axes, which
+  texture, and that texture's texels per unit;
+- `world_textures`: the map materials' base textures, read by `bl_glow_read`;
+- `light`: each luxel's flat light from the bake, plus each face's first luxel and size in
+  `faces`;
+- `scale`.
+
+`bl_trace_build` now takes the BSP path. When a map opens, its trace is built if the reflections
+are traced (`bl_render_traces_reflections`). If the box is ticked after the map opened,
+`bl_rebake_want_trace` builds it on a background thread, once per map. A map freed while that
+build is still running waits for it to finish (`tracing`/`gone`). Characters are noted and
+captured for these rays as for the live lamps, once a frame. Maps without a shipped bake have no
+trace, so their reflections stay screen-space.
+
+Verified headless on the street save (`+load autosave01`):
+- sm_hub_1's trace read 237 world textures;
+- the kernel compiles and runs with the characters in;
+- with reflections shown alone, the traffic-light pole and lamp posts now reflect the lit street
+  and the lamps around them, where screen space left them black.
+
+Stills: `build/relight/rtr`, `rtr_show`, `ssr_show`, `rtr_vs_ssr_show.png` (game-derived, not
+committed). Not verified: wet streets and glass in a window, and the box itself in the options
+screen.
+
+## 2026-11-02: Bounced light rebuilt with a blurred light source and whole-screen reach
+
+Bounced Light (`BL_SSIL`) was rebuilt to work more like the published screen-space GI methods.
+No code was taken from any other shader; the methods are our own versions of published ideas.
+
+- **Light source.** It used to read a mipmapped half-resolution copy of the picture. It now reads
+  a quarter-resolution source in five levels (`ssil_vol0`, `ssil_vol`, `ssil_volume`):
+  - Level 0 averages each 2x2 of the picture, weighting each pixel by how near it lies to the
+    nearest one's plane. The sky is left out.
+  - Each next level blurs the one before with 3x3 taps 1, 2, 4 and 8 texels apart, weighted the
+    same way. So the blur stays on its own surface and does not bleed across edges.
+  - Beside the light it keeps the surfaces' brightness-weighted facing. A sample then gives light
+    only towards what it faces (`vol_light`), so the back of a wall gives nothing.
+- **Reach.** The far steps now run to the screen's edge (`il_max_px` = the half-resolution width),
+  10 a side, spaced out exponentially. `BL_SSIL_RADIUS` default 384 to 2000.
+- **Thickness.** The bounced light's own thickness grows with the sample's distance. The
+  occlusion's own thickness and its result are unchanged.
+- **Filter.** One more a-trous pass (`BL_SSIL_BLUR` default 4 to 5: 1 to 16 pixels apart).
+
+Verified headless on the street save (`+load autosave01`, `BL_SSIL=show`): shaders compile, the run
+exits cleanly, and the street shows warm lamp light on the road and walls and the blue neon
+tinting the arch. Still: `build/relight/ssil_new` (game-derived, not committed). Not verified: in
+a window, in motion, in interiors (the club's coloured lights), and against the old look side by
+side.
+
+## 2026-11-02: The street payphones rebuilt
+
+`tools/blender/prop_payphone.py` builds `models/scenery/street/payphone/payphone_pair` (the two
+payphones by the mailbox in the Santa Monica hub) anew. The original's hood is a box of flat
+planes and the phone a stepped box with everything on it painted. Now, for each phone:
+- the hood has a real back plate, glass set in steel frames, its three signs sunk as light boxes
+  under a cap plate with a lip, a shelf with a rounded front and a half-round lamp housing;
+- the phone is shaped with rounded corners, with its twelve keys, display bezel, card slot, knobs,
+  coin return and vault door raised where the picture paints them;
+- the handset has round cups on a bowed handle, its armoured cord hanging in a loop;
+- the post has rounded corners and a capped top, straps to the hood, and a flange on a base plate
+  with chamfered edges and four anchor bolts. The lamp's cable is the original's.
+
+656 -> 3,936 triangles for the pair. Faces looking backwards, which the original does not have,
+take its rusted back panel. It keeps the original's mapping, so a replacement picture of the same
+layout still fits. Checked in renders. Packed with prop_pack. Not seen in the game yet.
+
+## 2026-11-02: Reflections: depth-pyramid trace, rough-surface rays, new history and filter
+
+The reflections (`BL_SSR`, and the traced ones where they replace it) were reworked from
+published methods. No code was taken from any other shader.
+
+- **Depth-pyramid trace (screen space).** `ssr_hiz0`/`ssr_hiz` build a pyramid of one over the
+  half-resolution view depth, each level keeping the nearest of each 2x2. `ssr_trace` walks it
+  (hierarchical tracing, as in Uludag's Hi-Z reflections): whole cells are skipped while the ray
+  stays in front, and it steps down a level where the ray goes behind. A ray reaches the screen's
+  edge and lands on the exact pixel. This replaces the 24 fixed steps and 5 halvings, which missed
+  thin things and stopped short. Thickness: the ray's own depth change across the pixel, at least
+  3% of the depth.
+- **Rough-surface rays (both traces).** `ray_dir` draws one direction a pixel from the surface's
+  GGX lobe (Dupuy and Benyoub 2023's visible-normal sampling, far tail trimmed), turned each frame
+  under TAA. Roughness comes from the surface facing map or wet surfaces' own. Surfaces with no
+  known roughness (glass, the game's own shiny surfaces) stay exact mirrors with the old blur
+  limit: treating them as 0.2 rough smeared the player's reflection out of windows (the author saw
+  it in a window run), so that was taken back. Smooth surfaces stay mirror-like. Rough ones now get a real soft sheen instead of a blurred
+  mirror image.
+- **History before the filter.** The blend with last frame's now runs on the raw trace, before
+  the filter. It still follows the reflected point. It is kept within the 3x3 neighbourhood's
+  mean and spread (variance clipping), wider on rougher surfaces, and keeps more frames there
+  (about 25 for rough, about 7 for a mirror).
+- **Filter.** 5x5 taps over the reflection's footprint: the lobe's spread over the ray's length
+  plus `BL_SSR_BLUR`. The taps are squeezed across the surface's slope on screen, weighted by
+  nearness to the pixel's plane and by alike roughness, and down-weighted by brightness. The
+  centre pixel is clamped to its taps' range.
+
+Verified headless on the street save (`+load autosave01`, `BL_SSR=show`, screen-space): shaders
+compile, the run exits cleanly. The traffic-light pole, lamp posts and the left building's windows
+now show reflections where the old trace left them black. Stills: `build/relight/ssr_hiz`,
+`ssr_old_vs_hiz.png`, `ssr_crop_old_vs_hiz.png` (game-derived, not committed). Not verified: in a
+window, in motion (the history), wet streets, the traced reflections with the new ray directions,
+and without TAA.
+
+## 2026-11-02: Raytraced Reflections stands alone
+
+"Raytraced Reflections" no longer needs the "Reflections" box: either one turns the reflections
+on (`ssr_on`), and with Raytraced Reflections they are traced. Reflections alone stays screen
+space. The options hint says it needs no other box. Verified headless (`BL_SSR=0
+BL_RT_REFLECTIONS=1`, street save): the traced reflections run ("[rtr] traced reflections ...
+characters in"), clean exit. Not checked in a window.
+
+## 2026-11-02: Decals under a live lamp no longer vanish
+
+The author found the "Public Beach Access" sign over Santa Monica's garage entrance gone, the
+wall lamp aimed at bare brick (`decals/signs/sanbeachaccessb` and `sanbeachaccessi`, infodecals
+on `brick/sntparkingwllb` under the two `lightc` lamps). The decal was drawn. The live lamps
+(`lamp_compose`) add their light afterwards as the surface colour (albedo_texture) times the
+lamps' light, and only draws without blending wrote that colour, so under the lamp the light
+added was the bricks' and covered the sign.
+
+- The map's decals and posters (lightmapped, SRCALPHA/INVSRCALPHA, with a depth bias) now blend
+  their colour into it over the wall's by their own alpha: pipeline `albedo` 3, attachment 2
+  blended with the wall's mark in alpha kept; shader variant `albedo` 4 writes the decal's
+  alpha (`d3d9_shader.c`, both paths). The bounced light under a decal takes its colour too.
+- Checked headless on the street save (`+load autosave01 -console`, then `BL_KEYS` typing
+  `FindPlayer().SetOrigin((472,-2050,-80))` into the console, frame 900): the sign shows, and
+  so does the "2nd Street / Beach Access" sign inside the garage. Runtime builds, boot links.
+  Not checked in a window. The lamp's hot spot is as bright as before, so the sign's top
+  letters are pale there.
+
+### The sign lamps toned down
+
+The spot light set close under each sign (light_spot, brightness 500, 30 units out in the
+`lightc` fixtures at 475,-1798,86 and -154,303,86) washed the sign's top letters out in the
+live lamps, which keep the light the game's lightmaps held at white. `bl_bake_lamps` now scales
+listed lamps (`lamp_trim` in `lm_bake.m`, map and origin) and these two are at 0.3. Only the live
+lamps use that list; the bakes are unchanged. Checked headless at the same spot: the sign
+reads, still lit warm from below. Not checked in a window.
+
+## 2026-11-02: The stop sign and the manhole covers rebuilt
+
+`tools/blender/prop_stopsign.py` builds `models/scenery/signs/stop` anew. The original is a
+sharp octagonal slab with its bolts only painted. Now the plate's corners are rounded and its
+edges eased front and back, and the two bolts the picture paints are real domed heads on washers,
+with their nuts on the back. 32 -> 644 triangles.
+
+`tools/blender/prop_manhole.py` builds `models/scenery/structural/santamonica/manhole` (thirteen
+of them in the Santa Monica hub) anew. The original is one flat disc, with its tread, gap and rim
+only painted. Now:
+- the frame's outer edge is rounded, and a real gap is sunk between the frame and the cover;
+- the cover's edge is rounded;
+- the tread is raised ribs on the painted lines, which were found from the picture's two rib
+  frequencies and their phases; the ribs are parted along the band carrying the city's name.
+
+Everything under the road (the collar and the cover's underside) is the original's.
+256 -> 2,232 triangles.
+
+Both keep the original's mappings. Checked in renders. Packed with prop_pack. Not seen in the game
+yet.
+
+
+## 2026-11-02: Global Illumination rebuilt as screen-space global illumination
+
+The options' "Global Illumination" box only had the light probes (characters' and props' light
+from the ambient cube), so on the street it did almost nothing. It now also runs a full
+screen-space global illumination, built in the way of the standard screen-space ray traced GI
+shaders (our own code, metal_render.m, "screen-space global illumination"):
+
+- The light: the world view taken to light units with its highlights expanded (white counts as
+  a light 20 times a white wall), stored at quarter resolution as first-order spherical
+  harmonics per colour, with four more levels each blurred twice as wide over its own surface.
+- The gather (half resolution): 2 slices a pixel, turned each frame under TAA, 24 steps a side
+  spaced out exponentially to the screen's edge, far steps reading the smaller depth copies.
+  Visibility bitmasks (64 cosine-weighted sectors a slice) with a thickness that grows with
+  distance; each step's light counts only for the sectors it is first to cover and only from
+  what faces the pixel.
+- History along the motion vectors (depth-checked, clamped to the 3x3's spread, up to 24
+  frames), then 5 edge-avoiding a-trous passes guided by plane distance, facing and variance,
+  then depth-guided upscale.
+- Compose in post_apply: the picture less most of the game's flat light (the light a pixel has
+  up to a low level; BL_GI_AMBIENT, default 0.3, of it stays), plus the gathered light times the
+  surface colour, times BL_GI_STRENGTH (default 4). Lit places keep their lamps' light.
+  Characters take it too. BL_GI=show draws the gathered light alone.
+
+Bounced Light, the occlusion (XeGTAO) and the probes are unchanged.
+
+Verified headless on the sm_hub_1 street save (frame 900, off / on / show): the cyan windows
+light the pavement and the man under them, the red wall on the right picks up its red, the woman
+takes warm lamp light; brightness held, no noise, no black corners (an edge-normal bug fixed on
+the way). Not yet seen in a window or at the Asylum sign.
+
+### Signs light the street (same day)
+
+At the Foxy Boxes sign (sm_hub_1) the street below stayed dark. Two causes, both fixed:
+
+- The game draws its signs dim (the sign is about 70% blue, under 50% red and green), so the
+  highlight expansion never made them lights. Glowing materials are now marked: the open map's
+  materials drawn unlit or lit from within ($selfillum, from the map's world and static props;
+  50 on sm_hub_1) are looked up by texture name, and while Global Illumination is on the
+  surface-colour pass writes a mark in its alpha (0.1 on lightmapped surfaces, 0.15 on the rest;
+  for $selfillum only where the texture's alpha says). The GI's light source takes those pixels
+  as lights: their colour times BL_GI_GLOW (default 48). The live lamps take the 0.1 mark as
+  lightmapped, as before.
+- The gather's far steps lie far apart, so a thin sign was met at single points. Two steps in a
+  row on the same surface now cover the sectors between them, half each.
+
+Checked headless at the sign (off/on/show): the pavement, the wall round the door and the road
+in front take its violet light; the lamp pool stays. Not yet seen in a window.
+
+### HUD out of the effects, a second bounce, faster gather (same day)
+
+- The health and blood vials (bl_hud, drawn by the renderer as images) went onto the back buffer
+  before the world view's effects ran, because the effects start at the first HUD draw that goes
+  through D3D and the vials don't. So the GI (and every other effect reading the world view) took
+  them for part of the world: blue and red light on the street that trailed when moving.
+  world_end_now (called before the renderer's own HUD images and the pause backdrop) now runs the
+  effects and draws them in first when the world view is still open. Checked: the effects' input
+  no longer has the vials; the frame still shows them on top.
+- Second bounce: last frame's gathered light, followed back along the motion vectors, is given back
+  off each surface's colour in the GI's light source (80% a bounce, strength taken off, so bounded).
+- Speed, same look: the gather's horizon angles come from a closed form instead of acos and sin per
+  step; the light's levels are 2D array layers read one at a time (bilinear) instead of a 3D
+  texture blended across levels; a slice stops once all its sectors are covered; the filter's
+  facing and depth are half floats. Gather about 13% and filter about 15% cheaper on the street
+  save. The live lamps' shadow rays no longer ask for triangle data (no measurable change: the rays
+  themselves are the cost). The traced reflections were already cheap; left as they are.
+
+## 2026-11-02: The arches outside the Asylum rebuilt
+
+The arcade in front of the Asylum (sm_hub_1) is part of the map itself, not a model: 104
+wall faces in the world and the cornice's `func_lod` (`*55`) carry a photo of a carved
+archway laid flat, and each of its seven arches is cut in six flat steps underneath. It now
+has real shape.
+
+**Renderer: map faces swapped one by one.** The world's draws batch many faces and are
+rebuilt as the view changes, so a whole draw cannot be keyed as a door's is. Now any draw
+with a texture some remodelled faces use (`obj.faces`, set from the face files' folders by
+`prop_remodel_face_material`) is looked at: `prop_remodel_faces` (`prop_remodel.c`) groups
+its triangles into faces by the vertices they share (a map's faces share none), keys each
+by its corners as `brush_panels.py` does, and swaps the remodelled ones, keeping the rest
+as they are. Remodel vertices take the face's other attributes (lightmap coordinates,
+tangents turned with the new normals) from the nearest point of that face alone.
+`face_swap_for` (`metal_render.m`) caches the result by the draw's buffers, range and a hash
+of its indices, all let go past 512; the draw keeps the lightmap pass of the faces it stands
+for, and gets no parallax (neither material has a height map in sm_hub_1). Face files live
+under `build/remodels/faces/<map>/<material, @ for />/`. New check:
+`tests/face_remodel_unit.c` (11/11), run by `tools/runtime_unit.sh` (runtime_unit 87/87,
+objects_unit 2/2).
+
+**The arches:** `tools/brush_arches.py` (recipe `tools/props/asylum_arches.json`) finds the
+arches from their steps (span 79, rise 39, wall 23 thick) and builds, lined up with the
+photo's carving:
+- each underside one smooth curve through the steps' corners (30 steps a half), carried
+  just past both faces of the wall, with the curve's own normals;
+- round each opening on both faces of the wall the archivolt read off the photo's rings
+  (fascia, groove, the broad roll, groove, outer fascia, cove, bead), the rings widening
+  faster upward than sideways as the photo's do;
+- the spandrel panels' frames as raised beads; the keystone mask raised (head and chin, the
+  two scrolls beside it); the laurel sprays as single leaves with a midrib;
+- the cornice's mouldings where the photo paints them, on the walls and its sloping front;
+- cut ends at open edges (the wall's foot, the cornice's ends) closed down to the face.
+The caryatids and columns are unchanged. 150 faces, 295 triangles drawn as 73,557 (most in
+the archivolts, about 4,700 for each carved face). Checked in close-up renders (grey and
+textured, street side, under the portico, the end arch, from below). Packed with prop_pack
+(505 meshes listed). Not seen in the game yet: a window run's log should show
+`[remodel] faces/sm_hub_1/plaster@archa/... swapped in a ...-triangle draw`.
+
+## 2026-11-02: The bus-stop lamp post rebuilt
+
+`tools/blender/prop_pierlight.py` builds `models/scenery/street/pierlightb/pierlightb` (38 of them
+in the Santa Monica hub) anew. Before, the recipe only smoothed it. The original is twelve- and
+eight-sided, its arm a five-sided tube of straight runs, and its flutes and rings only painted.
+Now:
+- the base is turned: a plinth with a groove, a cove, a roll and a slightly hollowed bell, with
+  raised rings and a beaded collar where the picture paints its lines;
+- the pole is round, with six real flutes on the painted bands, fading out at both ends (its
+  v now runs 0 to 0.75 round it, so the picture's six bands close exactly);
+- the swan-neck arm is a smooth round tube through the middle of each of the original's
+  sections, ending in a drop at its foot, held to the pole by two straps;
+- the lantern's hood has a rolled lip, rings on the painted lines, a collar, a ringed neck and a
+  socket for the arm; the globe is smooth through the original's rings, with a drop at its foot;
+- the finial is an urn, a bead, a ball and a point.
+
+Every part keeps the original's mapping (the pole's widened as above), so replacement pictures of
+the same layout still fit. 362 -> 6,742 triangles. Checked in renders. Packed with prop_pack. Not
+seen in the game yet.
+
+## 2026-11-02: The wooden power pole rebuilt
+
+`tools/blender/prop_powerpole.py` builds `models/scenery/street/powerpole` anew (recipe now
+`"method": "build"`; it was a soft-edge recipe). The pole is round (16 sides) and tapered as
+before, its top cut with an eased edge and a low weathered dome. Both crossarms have chamfered
+long edges and keep the original's mapping. Each arm is held by a through-bolt (square washer and
+hex head on the arm; washer, nut and bolt end on the far side of the pole) and a pair of flat
+steel braces down to one lag bolt in the pole, with domed bolt heads on the braces' top ends. The
+insulators are turned porcelain with a hollow skirt, drip lip, crown and the tie-wire groove where
+the picture paints its dark line (v 0.49). Each stands on a steel pin with a shoulder and a washer
+on the arm, with a nut and the pin's end under the arm.
+
+396 → 4,524 triangles (insulators 2,448, steel 1,876, wood 200); 13 placements in sm_hub_1.
+Checked in Blender renders against the original, and the mesh checked closed and consistently
+wound. Not yet seen in the game.
+
+## 2026-11-02: The parking structure's stone pilaster rebuilt
+
+`tools/blender/prop_parkingpillar.py` builds `models/scenery/structural/santamonica/parkingpillar`
+anew (recipe now `"method": "build"`). The pier's front corners are eased. Its shaft courses are
+parted by real V joints cut on the lines the picture paints, and the carved frieze (z -13.76 to
+-5.59) stands out as a rounded course. The base torus is round, a cove rises to the shaft, the
+cornice has a round astragal, and the plinth block carries a real sunk panel around its painted
+rough field. Each of the twin pilasters has jointed courses, and its lower block's panel has two
+sunk slots with six bell-flower bosses in each, on the painted chains. There is a bead at the
+neck, and the bowl capital is curved and carries the two eggs the picture paints. UVs come from
+the original's faces (`plane_uvs`); the carving is mapped as the face it is cut into.
+
+236 → 3,658 triangles; 42 placements in sm_hub_1. Checked in Blender renders against the
+original (joints, frieze, panels and eggs line up with the picture). Not yet seen in the game.
+
+## 2026-11-02 — Live-lamp shadows: reuse tried and dropped; GI keeps off-screen signs (same day)
+
+**Raytraced Shadows (live lamps).** Tried keeping each pixel's lamp shadows from earlier
+frames (reprojected, a new ray every fourth frame) so fewer rays are cast. Measured on the
+street save (`BL_GPU_STATS=2`, frames 500-900) it gave nothing: the rays are not cast less
+often in practice, because a group of 32 pixels pays for a ray whenever any one of them
+casts one, and a 1-in-4 pixel pattern leaves a caster in every group. Splitting the pass
+showed the cost: about half is the per-pixel loop over the tile's lamps (dozens a pixel on
+this street), half the rays (world and character rays overlap: either alone costs nearly
+as much as both). Whole-group reuse would save about 3% of the frame, for about 40 bytes a
+pixel of history and a risk of blocky flicker in soft shadow edges. Cheaper per-lamp maths
+and copying the tile's lamps to threadgroup memory were also measured: no change. All of it
+removed; the lamp shader is exactly as before.
+
+**Global Illumination: light from glowing surfaces out of view.** The screen-space gather
+only sees what is on screen, so a sign's light on the street went out as the sign left the
+screen. The radiance cascades (the BL_RC experiment, "radiance cascades" in metal_render.m)
+now run as part of GI wherever the map has its ray surfaces (the shipped bake's trace,
+built as the map opens when GI is on: lm_bake.m, `bl_render_gi`). A ray that meets a
+glowing surface the screen shows brings back nothing (the gather already has it: nothing
+much nearer stands in front of the hit there, so a lamp globe's hidden underside counts as
+seen); one that meets a glowing surface off screen or hidden brings back its light, with
+shadows. The light is worked out at half resolution and added to the gather's in
+`gi_upscale`, so it shares GI's depth-aware upscale and compose. Strength `RC_GLOW` 6,
+matched on the sidewalk under the Foxy Boxes sign (GI's own light from the sign there,
+measured against the traced light). Made cheaper for this job: probes 16 pixels apart
+(`RC_S0`), 4 cascades out to 768 units (`BL_RC_CASCADES`), per-pixel facing from the depth
+buffer instead of a ray, directions worked out once per threadgroup. The traced light now
+costs about a quarter of what it did. `BL_RC`, `BL_RC_GLOW` and the separate compose are
+gone. The option's hint says the light stays when you look away.
+
+Checked headless (`+load autosave01 -console`, `BL_KEYS` SetOrigin under the sign):
+- sign just out of view (-634,385,-110): the wall under it now takes its pink-purple light
+  (`build/relight/sign_offscreen_before_after.png`);
+- sign half in view (-634,330,-110): every area measured slightly brighter, none darker;
+- sign fully in view (-634,100,-110): the added light is within run-to-run noise (no double
+  counting).
+Stills are game-derived, not committed. Maps without a shipped bake keep screen-space GI
+only. Not yet seen in a window.
+
+## 2026-11-02: The barbed-wire fence rebuilt (coil, post with arm, top rail)
+
+- `tools/blender/prop_wirecoil.py` builds `models/scenery/street/barbedwire/barbedwire` anew.
+  The coil was a sixteen-sided see-through tube with the wire painted on; it is now a real helix
+  of wire, eight turns where the picture paints them, with four-pointed barbs where the picture
+  paints them (two a turn). Each point of the wire takes the picture's texel on its own centre
+  line, traced off the alpha (`TRACE`); a check found every UV landing on a solid texel, so the
+  alpha test cuts no holes. 32 → 2,756 triangles.
+- `tools/blender/prop_wiresupport.py` builds `barbedwiresupport`. The post is a round pipe, and a
+  cast cap sleeves over its top, with a lip and bead at its foot, a set screw in its back and a
+  shoulder rolling into the arm. The arm tapers, has eased edges, and has three notches in its
+  top edge for the strands. 74 → 510 triangles.
+- `tools/blender/prop_wirerail.py` builds `pole` (the top rail). It is round, with real walls at
+  its open ends and one end swaged down. 16 → 256 triangles.
+
+All recipes are now `"method": "build"`. Checked in Blender renders; not yet seen in the game.
+
+## 2026-11-02: The fluorescent shop light rebuilt (all three models)
+
+`tools/blender/prop_shoplight.py` builds `models/scenery/structural/shoplight/shoplight`,
+`shoplightwithbulbs` and the loose tube `shoplightbulb` anew. The recipes were soft-edge ones;
+they are now `"method": "build"`, and the variant is picked by the model's name.
+
+- **Channel:** the bends are round, an end plate is set in behind a seam at each end, and two
+  round knockouts are pressed up on its back.
+- **Lampholders:** each is shaped round its two sockets, with its edges eased and a collar
+  standing round each socket.
+- **Tubes:** they are round, and their glass ends in metal caps the length the picture paints.
+
+Each part takes its mapping only from the original's faces of that part. Without that, the
+channel's long, thinly drawn back was passed over by the density floor in `Planes`, and the
+tubeless model's top took the lampholders' mapping.
+
+Triangles: shoplight 124 → 1,164; shoplightwithbulbs 164 → 1,804; shoplightbulb 20 → 320.
+Checked in Blender renders against the originals; not yet seen in the game.
+
+## 2026-11-02: The chain-link fence post rebuilt
+
+`tools/blender/prop_fencepost.py` builds `models/scenery/street/fencepost` anew (recipe now
+`"method": "build"`; it was a soft-edge recipe). The post is a round pipe, and its dome cap
+sleeves over the top with a lip and a bead at its foot and a smooth crown. 62 → 360 triangles.
+Checked in Blender renders; not yet seen in the game.
+
+## 2026-11-02 — Live lamps: dark while jumping, washed out standing (sm_hub_1, Beach Access)
+
+Reported in a window: at the Public Beach Access entrance the street lamps went out while
+jumping, and standing, their light was overexposed. Two causes.
+
+**Jumping.** `view_lights` worked out the camera's position (`frame_cam`) once a frame, the
+first time anything asked, and draws before the world view's first one (the 3D sky's) asked
+with the last frame's camera still in `view_rows`. The live lamps rebuild each pixel's position
+from the depth with that camera, so while the camera moved they were a frame behind: mid-jump
+(about 4.5 units a frame upwards) the pavement came out about 4 units under itself and every
+shadow ray started below it and was blocked. Found with a probe on one pavement point: lamp
+101 lit it standing, "blocked by the map" mid-jump, the rebuilt height 3.7 units lower.
+`note_projection` now marks the lights to be worked out again (`view_lights_frame`) once it has
+the frame's camera. The same lag darkened walls as one walked towards them.
+
+**Overexposed.** The lamps' light was taken as it is; the street lamps here (spots of
+117647, inverse square) put about 7 times white on the pavement below, where the game's
+lightmaps held it at white; the global illumination then spread that over the walls. Past
+white the light now rolls off towards `LAMP_PEAK` (2) times white, its colour kept; below
+white nothing changes. Not the haze, the shine or the character shadows (each checked off).
+
+Checked headless at (475,-2100,-110), frame 900, standing and mid-jump: mid-jump keeps the
+lamps' light; standing, the pavement's texture reads in a warm pool with the posts' shadows
+and the yellow wash is gone. Stills in `build/relight/fix_still` and `fix_jump` (game-derived,
+not committed). Not yet seen in a window.
+
+## 2026-11-02: The police car's wheels and light bar rebuilt
+
+`tools/blender/prop_copcar.py` (recipe `tools/props/copcar.json`, method build) rebuilds the
+four wheels and the roof light bar of `models/scenery/vehicles/omnishpere/copcar`. The body,
+glass and interior are the original's faces, and after export each of their corners takes the
+original's normal back, so their lighting is unchanged.
+
+- Wheels (30 sides): round tyre with rounded shoulders and a bulging sidewall, four grooves
+  cut round the tread where the picture paints them, a rim lip, the hubcap's 30 slots sunk as
+  real pockets between their bars (lined up with the painted bars on both sides of the car),
+  a domed hubcap with a groove and a raised ring round its dark centre. The tread now uses
+  only the painted part of its strip, so the dark wedge the original showed on each tyre is
+  gone.
+- Light bar: chrome base rail, six lens blocks with dark gaps between them, a rounded centre
+  housing, the arrow stick behind with its red, amber and blue lenses standing proud on two
+  brackets, and two mounting feet with pads and clamp bolts.
+
+3,091 -> 14,555 triangles (wheels about 2,580 each, light bar 1,860). Packed (514 meshes,
+0 refused). Checked in Blender renders against the original from both sides and above. Not yet
+seen in the game.
+
+## 2026-11-02: Spot lamps shaped as real fixtures (IES), Santa Monica first
+
+The live lamps' spots fell in the game's plain cone: full inside the inner cone, a straight
+ramp to nothing at the outer one. Now, on the maps `ies_maps` in lm_bake.m names (only
+sm_hub_1 for now, to try it), each spot's light falls in the shape of a real, measured light
+fixture's, from its IES file (IESNA LM-63, the makers' published photometry; the three.js
+examples' copies, examples/ies):
+
+- narrow cones (outer under 45 degrees): a 15 degree LED track spot (Efficient Lighting
+  Systems DT106, LightLab test) - a hot centre with a soft halo;
+- medium (45 to 65): a BEGA 50899 downlight - peaked in the middle, a shoulder, then gone;
+- wide (65 and up): a BEGA 50975 wall downlight - an even pool with a crisp edge and a faint
+  spill past it, the scallop wall lights throw.
+
+`tools/ies_table.py` turns `tools/ies/*.ies` into `runtime/d3d9/ies_profiles.h`: per fixture
+its brightness each whole degree off its axis (the mean over its horizontal planes, peak 1)
+and where it drops under 2%. Each spot's fixture is stretched so its light ends where the
+spot's cone did (the map's footprint is kept) and scaled so it gives off as much light in all
+as the game's cone did (`ies_shape`), so rooms are not brighter or darker overall, only the
+light's shape changes. `lamp_at` (the live lamps' shader) reads the shape from a buffer
+(buffer 5) by the lamp's `n.w` and `i.w`. Point lamps (bare bulbs) are unchanged. The bakes
+are unchanged.
+
+Checked headless at the Beach Access garage entrance: the sign lamp now throws a defined
+scallop down the brick under the sign, the sign still reads. Not yet seen in a window.
+
+### Every map now
+
+The trial on sm_hub_1 approved, the map list (`ies_maps`) is gone: every map's live spot
+lamps take a real fixture's shape. Point lamps and the bakes still unchanged. Not looked at
+on other maps yet.
+
+## 2026-11-02: The traffic-light post rebuilt
+
+`tools/blender/prop_trafficlight.py` (recipe `tools/props/streetlight.json`, now method build)
+rebuilds `models/scenery/street/streetlight/streetlight`, the traffic-light post with its
+street lamp (7 in the Santa Monica hub, 15 maps). Before, the recipe only smoothed it
+(`prop_round.py`). The original is six- and eight-sided throughout, and its flutes and grooves
+are only painted. Now:
+- the pole is round and tapering, with a domed cap;
+- the cast base is turned with a plinth, twelve real flutes where the picture paints them, a
+  bead and a stepped shoulder;
+- the collar has chamfered ends and five real grooves on its painted lines;
+- the mast arm and the lamp's swan-neck arm are smooth round tubes through the original's
+  sections, and the lamp arm is held to the pole by two straps;
+- the lamp's head is a rounded shell with a sleeve where the arm enters, and its lens is a
+  shallow bowl underneath;
+- each of the six signal lamps has a round can, a door ring, a domed lens and a visor with a
+  real wall and rolled lip, cut on the slant like the original's;
+- the back boxes and plates have eased edges; the walk sign has a real hood frame round its
+  face (the face itself is the original's);
+- the brackets are round pipes with bent elbows, fixed to clamp blocks strapped to the pole;
+- the hanger at the mast's end is round, with its rod and a nut;
+- the cross bar has eased edges.
+
+Every part keeps the original's mapping, so replacement pictures in the same layout still fit.
+1,011 -> 13,832 triangles (the smoothed version was 3,186). The old recipe is kept at
+`$TMPDIR/streetlight.json.old`. Packed (prop_pack, 0 refused). Checked in Blender renders
+against the original, textured and solid. Not seen in the game yet.
+
+### Upscaling: the world view's smaller picture starts blank
+
+Seen in the same window run: once the world view was drawn at 1280x720 for MetalFX, the
+scaler's input counted every pixel not finite each frame (`[metal] TAA: its input`). Only the
+alpha was (colours all finite; taa_clean already zeroed it, so nothing showed). The smaller
+picture (`world_texture`) is a new private texture that nothing cleared, and the game never
+writes its alpha, so it held whatever the memory held. New render targets already start black
+and transparent as Direct3D's do (`blank`); the smaller picture now does too on its first pass
+(`world_color_blank`). Not caused by the lamp or GI work: the same with either off. Checked
+headless with `BL_UPSCALER_QUALITY=quality` on the street save: 0 pixels not finite, the
+picture as before.
+
+## 2026-11-02: Floating lamp glow, boiling fences, flickering lamp-post rims
+
+The author's window run by the diner (sm_hub_1) showed three things.
+
+- **A glow hanging in the sky over a street lamp.** It was not the lamp's: sm_hub_1 has three
+  very strong spot lights (126,000) hanging 180 units over the crossing by the diner
+  ((-1201, 165, 199), (-1311, 357, 199), (-1048, 240, 199)) with no lamp there, fills for the
+  street's light. The haze lit by the map's lights drew a glowing ball in the empty air round
+  each. `bl_bsp.c` now keeps each light's place in the lump (`light_src`) and, once the map's
+  surfaces are read, copies `bl_bsp_worldlight`'s `fixture` (a glow sprite or something that
+  glows within `BL_FIXTURE_REACH`) into `bl_light.fixture`. `fog_trace` gives lights without
+  one no haze. They still light characters, glints and the rest as before.
+- **Fences boiling in the distance.** Alpha-tested cut-outs (chain-link) were in or out per
+  pixel; a wire thinner than a pixel at the 720p the temporal upscaler works from came and
+  went with the jitter. `ps_alpha_and_fog` now, for GREATER/GREATEREQUAL tests at a real
+  threshold (over 0.1) in the jittered world view (`p.atest`, the frame's phase plus 1, set
+  in `setup_draw` only for jittered draws), works out the share of the pixel the texture's
+  cut-out covers (from `fwidth` of its alpha) and keeps the pixel when that share is above a
+  threshold that moves each frame (interleaved gradient noise), so the upscaler blends a thin
+  wire to a steady one. Up close the share is 0 or 1 and the edges are as crisp as before.
+  Hair, strands, dithered draws and shadow casters keep the plain test.
+- **Flicker on lamp-post rims.** The props' normal is their flat facets' (from the slope), so a
+  thin post's rim caught a facet's shine from the lamps one frame and not the next. In
+  `ps_surface` a prop's (`p.tag`) shine now fades out as its facet turns edge on
+  (`smoothstep(0.03, 0.3, N.V)`). The world's surfaces (roads, walls) keep theirs.
+
+Checked headless at (-1173, 250) facing north up the street by the diner: no glow in the
+sky over the lamps; the fence at the street's end the same across four frames; the bright
+line on the lamp post's edge gone and its frame-to-frame change over the post's top about a
+quarter less. Not yet seen in a window. That one view was not enough: the author still saw the
+lamps' light apart from their globes, flicker under the lamps and purple, flickering power
+lines. See "Lamp light from its globe, steady haze under the lamps" below.
+
+### Characters keep their own light under the global illumination
+
+Reported from a window at the Asylum (sm_hub_1): the woman at the phone under the sign was
+nearly a black silhouette. Reproduced headless on the man walking past the Asylum's doors
+(camera at -1150,110,-95, turned to face south): with the global illumination on he was
+darker than with it off. post_apply takes most of a pixel's "flat light" (up to 0.3 times
+its colour) away, for the gather to give back from where it comes; right for the
+lightmapped walls, but characters are lit by the game from its lights as they stand, and
+the gather gives little back to a figure, so they went near black. Characters (skinned
+draws: the surfaces' colour's alpha 1, or 0.15 when glowing) now keep all of their own
+light and still gain the gathered light on top. Checked headless: his face, hands and the
+leather's highlights show, a little brighter than with the GI off; the walls unchanged.
+Not yet seen in a window.
+
+### Global illumination traced through the map (step 1, for judging)
+
+The screen-space gather looked like a mess next to real ray tracing: it bounced the
+picture's light back onto lightmapped walls whose bake already has it, took most of the
+game's own light away to make room, and could only see what the screen showed. Its gather
+(`gi_vol0`, `gi_vol`, `gi_trace`) is replaced by `gi_ray`: hardware ray tracing through the
+map's surfaces (`bl_trace`, the same structure the traced reflections and live lamps use),
+two cosine-weighted rays a half-resolution pixel each frame, 2000 units long.
+
+- A ray that meets a glowing surface (`glow_accel`: signs, lit windows) brings back its
+  texture's colour times `BL_GI_GLOW` (now 400); this light is in neither the lightmaps nor
+  the bake, so every surface gets it, with the map's shadows.
+- A ray that meets the map's surfaces brings back their texture times the bake's light there
+  (as `rtr_trace` shades a hit); a prop its colour times the light where the ray started.
+  This goes only onto what has no lightmap (characters, props). A lightmapped surface is
+  known by the surfaces' colour's alpha (0.8, or 0.1 glowing), or, for what is drawn on a
+  wall with its own alpha (posters, decals), by a short ray back from the camera's side
+  meeting a lit face just behind it. Without that check the posters at the Asylum came out
+  brighter.
+- The history, the a-trous filter and the upscale are as before. `post_apply` now adds the
+  traced light times the surface colour to the picture and no longer takes the game's flat
+  light away. `BL_GI_STRENGTH` is now 1.
+- GI needs the map's trace (`gi_trace_now`). The radiance cascades (`rc_run`) no longer run:
+  the rays reach off-screen glows themselves.
+
+Checked headless (sm_hub_1, `+load autosave01`) at the Asylum doors (-1150,110,-95, facing
+south), the Foxy Boxes sign (-634,100,-110) and the Beach Access (475,-2100,-110), each
+against the screen-space version. The walls keep their baked light with no blotches; the
+posters are unchanged; the lamp posts and characters pick up a little bounce; the sign
+throws a faint violet onto the pavement below it; the lit windows warm the facade. The
+light-only view (`BL_GI=show`) is smooth after the filter, with no speckle in the stills.
+Not yet seen in a window or in motion.
+
+Still to do if it is kept: remove the old gather's kernels and textures, the radiance
+cascades, `BL_GI_AMBIENT` and the glow marks the gather used. Then let characters block the
+light as well.
+
+## 2026-11-02: Lamp light from its globe, steady haze under the lamps, power lines
+
+Checked headless at (-1173, 1100, -60) by the diner, tilted up a little (`720:m:0,-100`),
+frames 900 to 903, comparing the change from frame to frame over each part of the picture.
+
+- **The light 65 units above its lamp.** The map's light for the lamp at (-1313, 1667) sits
+  well above the globe, and the haze and the live lamp's light came from there. `bl_bsp.c`'s
+  `glow_of` finds a light's lamp: the glow sprite within 24 units, or, for a spot pointing
+  down, a glow up to 100 units below it and within 16 across. `snap_to_glows` moves the haze's
+  light there (171 lights in sm_hub_1), and `bl_bsp_worldlight.bulb` holds it for the live
+  lamps (`bl_bake_lamps` takes it as the light's origin). The cone now starts at the globe.
+- **The lamp lighting its own head.** With the light inside the globe, the live lamps lit the
+  neck from a few units away, and the random point of the soft shadows switched that on and
+  off: a blinking dot over the globe. `lamp_main` skips points within `LAMP_HEAD` (24) plus
+  the softness of the light, and its shadow rays stop that far short of the light, so the
+  globe and hood do not shadow their own light.
+- **Grain just under the globe.** The haze's steps were even along the ray; with the light now
+  in the globe, the rays just under it pass a few units from the light, where its light peaks,
+  and the steps caught that peak on some frames and not others. `fog_at` now spaces each
+  light's steps evenly in the angle the light sees them at (close together where the ray
+  passes near it), each weighted by the stretch it stands for: the same haze on average,
+  without the grain. Change there: worst 14.5 down to 1.9 (before today's work 3.4).
+- **The post's edge against the bright haze.** The haze is traced at half resolution and was
+  stretched to full size by plain blending, so a thin post's edge took the bright haze behind
+  it on some frames. `fog_up` (a kernel after `fog_blur`) takes the four half-resolution
+  texels round each pixel weighted by how close their depth is to the pixel's, and where none
+  is within a tenth of it (a lamp's stem or a wire against the sky) traces that pixel's haze
+  itself (`fog_at`, now taking the ray and depth). `fog_bind` binds the haze's lights,
+  windows, shadow views and mist for both kernels. `post_fog` is full resolution
+  (`ao_texture` 29).
+- **Purple power lines.** The sharpening after the upscaler (`taa_copy`) sharpened red, green
+  and blue apart, so a dark wire's edges got coloured fringes. It now sharpens the brightness
+  only and scales the colour by it. Wire edges with a purple cast: 13 to 24% of them before,
+  1 to 2% now.
+
+Measured over frames with no lightning (sm_hub_1's lightning lights the clouds now and then,
+and the frames after a flash change more while the upscaler catches up): the lamp posts, the
+ground and walls under the lamps and the wires change from frame to frame about as little as,
+or less than, before today's work. The wires are only a little steadier (mean change 0.63 to
+0.55); they are thinner than a pixel at the upscaler's resolution. Not yet seen in a window or
+in motion.
+
+### The glints round the top of the globes
+
+Bright spots on the metal rim just over each globe changed from frame to frame. Found by
+turning effects off one at a time (eight frames each, same view): with all of them off the
+rim was steady; the live lamps, the haze, the global illumination, the Fresnel boost and the
+cut-out dithering were not it; the reflections' switch was, because it also turns on the dry
+ground's lamp glints (`wet_main`, `DRY_SHEEN`). Those give hard surfaces a glint of every
+lamp, and with the lamp's light now in its globe, the rim of the hood a few units away got
+one as bright as they go, a texel thin at half resolution, which the jitter moved about.
+`wet_main` now gives no glint from a light within 24 units (the lamp's own head). At 48 the
+gold glints down the twisted pole by the diner went too, so it is 24. Rim's change from frame
+to frame: worst 41.6 down to 2.9 (with every effect off, 2.7); the pole's glints and the
+street's are as before.
+
+
+#### Flicker under every lamp (fixed)
+
+Seen in a window right after: the lights flickered under every lamp. The lamps' own fixtures
+(the glowing parts of the lamp heads, 49,688 triangles on sm_hub_1) were in the glowing
+structure, so they gave off light at `BL_GI_GLOW` times their colour. As tiny, very bright
+targets they were hit by only a few of the random rays each frame, and the filter could not
+smooth that out once the view moved. Their light is the lamp's anyway: it is already in the
+bake and the live lamps. `bl_trace_build` now leaves out any glowing triangle whose middle
+is within `BL_FIXTURE_REACH` of a lamp (`near_lamp`).
+
+Measured headless at the Beach Access with the view swinging 40 one way, then back, every
+frame. Every other frame has the same view, so any difference between them is flicker.
+Pixels that changed by more than 8 levels: 3.9% with GI off (the anti-aliasing's edges),
+5.6% with the traced GI before this fix, 4.2% after (more than 20 levels: 0.81%, 1.29%,
+0.84%). Four rays a pixel instead of two made no further difference, so it stays at two.
+Not yet seen in a window.
+
+#### The traced global illumination taken out
+
+Seen in a window after the fixture fix, it still flickered all over, with lights popping in
+and out, trails, ghosting and flickering pixels. This comes from the design itself, not from
+one bug: two random rays a pixel each frame, blended over many frames. The randomness is the
+flicker and popping, and the blending is the trails. The test above only swung the view a
+little at one spot, so it missed all of it. Every traced GI change has been reversed
+(`gi_ray`, `gi_trace_now`, the new composite and defaults in `metal_render.m`, and
+`near_lamp` in `lm_bake.m`). "Global Illumination" is back to the screen-space gather with
+the radiance cascades, as it was before step 1. The lamp haze and glint fixes from the same
+day stay. Rebuilt; one headless run on sm_hub_1 loads it without errors
+(`[gi] screen-space global illumination: 640x360`, `[rc] tracing: 4 cascades`).
+
+From now on, a lighting effect is only handed over after a scripted walk with full turns
+past people and lamps, compared frame by frame with the effect off, at several spots on at
+least three maps.
+
+## 2026-11-03: The Unreal Engine 5 version, step 1 (one street)
+
+The aim is the same split as a well-known remaster: the recompiled game keeps all of its
+logic, scripts, physics, saves and sound, and Unreal Engine 5.8 draws the world with Lumen.
+Step 1 is sm_hub_1 only: its streets, buildings, props, lamps and sky in a UE5 level, with
+UE's camera following the running game's. It has no characters, menus, HUD or other maps,
+and nothing players can install yet. See `unreal/README.md`.
+
+- `tests/ue_export.c` writes the map's visible faces and displacements as OBJ meshes cut
+  into 2048-unit squares (18 on sm_hub_1, 27,977 triangles), its materials and its 687
+  world lights.
+- `tools/ue_export_props.py` writes the 150 prop models (1,155 placements; three door
+  knobs with two models in a body part are left out), the sky and every texture (441,
+  SeedVR2 upscales where there are). The compiler's patched materials are read from the
+  map's packed files and take the texture of the material they include. Only the two water
+  materials have none.
+- `unreal/build_level.py` builds the level in the editor without a window. Lights follow
+  the rebake's rules (steady lamps only, fixtures 1.5 times stronger from their globe,
+  blue fills dropped because Lumen bounces the light). Their strength is matched to the
+  game's at 100 units, with a fixed exposure. Lumen is set to its lighter path, as asked:
+  medium GI and reflection quality, and the irradiance field final gather.
+- The game sends its camera each frame with `BL_UE_LINK=1` (`metal_render.m`
+  ue_link_send: one UDP packet to 127.0.0.1:47800). `init_unreal.py` points the editor's
+  viewport through the level's `GameCamera` and moves it to match.
+
+Found on the way: Unreal will not open a project in the game's folder, because of the en
+dash and the trailing space in its path, so the project lives at
+`~/Documents/Unreal Projects/BloodlinesUE`. Its OBJ importer turns y round itself (an
+OBJ's x, y, z become UE's x, -y, z). Script arguments are split at spaces, so the folders
+are passed in the environment.
+
+#### Inside-out walls, Lumen's missing walls, decals, and keeping hand-made changes
+
+- Every wall came out facing away and was culled. The OBJ importer mirrors y but keeps
+  each triangle's corner order, so both exporters now write the triangles reversed.
+  Checked: the arcade's walls and arches show from the game's camera.
+- Lumen added almost no bounced light (GI off and on measured nearly the same). Its
+  distance fields had no walls or ceilings: the map's surfaces are open shells, and the
+  world was cut into pieces up to 160 m tall. The world is now cut into 1024-unit cubes,
+  and every mesh gets "as if two-sided" distance fields. That setting can't be changed
+  without the editor open (the window-less build ignores it), so `init_unreal.py` sets it
+  as the editor opens. Not yet seen to bring the walls up to the game's brightness: they
+  are still far darker.
+- The camera packet is 14 floats, not 12; the camera did not move until that was fixed.
+- Lamp fittings shut their bulbs in, so the props round a lamp's bulb cast no shadow
+  (267 on this street).
+- Without a window, `spawn_actor_from_object` places nothing. The level is made as an
+  asset, opened, and actors are spawned by class.
+- The editor slows down behind other windows and stops drawing, so screenshots never came.
+  The project's settings now turn that off (`DefaultEditorPerProjectUserSettings.ini`).
+  Tools drive the open editor through `Saved/Remote` (`unreal/remote.py`).
+- Decals: 214 of the street's 219 infodecals are placed (`write_decals`). Five fall on no
+  face. Checked: "Public Beach Access" reads the right way round. A decal's texture runs
+  along its box's z and y, not y and z, which first turned them 90 degrees.
+- Ultra Dynamic Sky and Weather are in the level, added by hand, with the project's
+  settings changed by hand too. `setup.sh` now copies settings only where missing, and
+  `build_level.py` keeps the level, replacing only its own folders. It leaves out the
+  game's skybox and its own sky light when a sky system is there.
+- The editor no longer has to be closed for a rebuild: while the project is open,
+  `setup.sh` runs the build inside it (through `Saved/Remote`), leaving the level unsaved
+  for whoever is working in it. Unchanged files are not imported again (`Saved/
+  bl_imported.json`, by hash), and material instances are only touched where something
+  differs. Checked: a rebuild with nothing changed took about half a minute in the open
+  editor, against three minutes before.
+
+## 2026-11-03: ReSTIR lighting test, tried and removed
+
+A live ReSTIR lighting test (direct and bounced light traced each frame, ReLAX-style
+denoise, the baked light taken out) ran cleanly in sm_hub_1 but looked the same as the
+bake, as it traces the same lights; removed whole.
+
+## 2026-11-03: Planar reflections test (isolated, for judging)
+
+A test of true mirror reflections on the floor, switched on only by `BL_PLANAR=1` (no menu
+option), in `runtime/d3d9/planar_test.inc` with one-line hooks in `metal_render.m` marked
+"planar test", so it can be removed whole. Off, everything is as before.
+
+- Every world-view draw is noted as drawn (its state, with references held, and the vertex and
+  index buffers it used) and drawn again at the world view's end into a picture of its own, its
+  view-projection rows (c4..c7, c8..c11; fixed-function c0..c3) turned through V R V^-1 (the
+  world mirrored in the floor's plane) with the near plane tilted onto the floor (oblique near
+  plane) so nothing under it shows; the winding is flipped.
+- The floor's height is found from the depth: a 32x16 grid over the lower part of the picture,
+  flat points below the camera, the height most share (read back a few frames late, kept while
+  it still holds most).
+- The reflections (`post_ssr`, after their filter) take the mirror's picture where the pixel
+  lies on that plane (within 3 units) and the mirror drew something, blurred from its levels by
+  the surface's roughness. Their strength, Fresnel and the wet ground's blend are unchanged, so it
+  shows only where the floor already reflects (wet ground, shiny floors). Needs Reflections or
+  Raytraced Reflections on.
+- `BL_PLANAR=show` applies it on all the floor's pixels in the reflections buffer (for checking
+  its place in `BL_DUMP_FRAME` dumps: `planar_N.png`, the mirror; `planar_refl_N.png`, the
+  reflections with it).
+
+Checked headless: on the street save (`+load autosave01`) the floor is found (-120.3), all 650
+world draws are mirrored, and with `show` the road holds the street mirrored about it, buildings
+and lamp posts in place. That road is dry and does not reflect, so the normal picture there is
+unchanged. On sm_beachhouse_1 (rain) it runs; the spawn view shows little ground. Not checked in a
+window or in motion.
+
+## 2026-11-03: The Unreal Engine 5 version, step 2 part 1 (playing in Unreal's window)
+
+Pressing Play in the Unreal project now plays the game there (unreal/README.md, "Playing it
+in Unreal's window"). The new BloodlinesLink plugin (unreal/Plugins) starts the game
+headless with `BL_UE_PLAY=1` through unreal/play_game.sh, follows its camera (UDP 47802),
+lays what it draws over the world on top of Unreal's picture (shared memory /bl_ue_hud) and
+sends keys, mouse, buttons and wheel to it (UDP 47801). setup.sh copies the plugin and an
+empty project code module into the project and builds them with Unreal's build tool
+(about 20 seconds the first time).
+
+Game side changes this step:
+- In play mode the back buffer's alpha is the coverage: blends of source alpha over one
+  minus source alpha onto the back buffer use one for the alpha's source factor, so a
+  panel at alpha a gives a, not a * a.
+- The HUD handover's sequence counter is now updated with ordered atomics.
+- The 60 frames a second cap (`BL_FPS_MAX`) also applies in play mode, where there is no
+  window; before, the headless game ran flat out next to Unreal.
+- With `BL_UE_LINK=47802` (as play_game.sh sets it) the camera packet is sent once, not
+  twice.
+
+Verified: one run of the project with `-game -RenderOffScreen` and `BL_UE_SHOT=1500` (a
+screenshot at that tick, then Unreal quits), the game loaded at autosave01 through
+`BL_UE_ARGS`: Unreal's street under Lumen with the game's compass, health and blood bars
+and discipline icons over it in the right places, the camera matching, and the game ended
+when Unreal quit. Not verified: keys and mouse through Unreal's viewport (needs someone at
+the keyboard), menus and loading screens over Unreal's picture, the cursor drawing.
+People, doors and other moving objects are still not drawn in Unreal (parts 2 and 3).
+
+Later the same day: on the Retina screen, Play showed only the top-left quarter of the
+menu. Unreal's canvas counts in pixels but draws scaled by the screen's scale, so the
+overlay is now sized in pixels over that scale. The offscreen check had no such scaling,
+which is why it missed this. The project also no longer renders at the Retina screen's
+full resolution: the plugin sets `r.Editor.Viewport.HighDPI 0` (editor viewports and
+Play), and `bAllowHighDPIInGameMode=False` covers the game itself. Not yet checked on the
+Retina screen.
+
+## 2026-11-03: The Unreal Engine 5 version, the port's textures, and step 2 part 2 (models, doors, lights)
+
+The street in Unreal now uses the port's own art and is lit and reflected as decided:
+- Colour textures: the port's (`build/hires/materials/*.tex`, BC7, decoded to PNG through a
+  DDS header) where it has them, 302 of the street's; the PBRify normal and roughness maps
+  (408) and how metallic each material is, through a new master material (`M_SurfacePBR`,
+  normal, roughness lerped from 0.8 by whether there is a map, metallic). The normal maps
+  are in the game's bump convention, which Unreal takes as it is.
+- Props: the port's remodels in place of the game's meshes (61 models).
+- Lights: the blue fills are back, without shadows and with no indirect light of their
+  own; medium Lumen global illumination is unchanged; reflections are screen space
+  everywhere (the project's setting and every post process volume).
+None of the Metal renderer's own effects are carried over.
+
+Step 2 part 2: in play Unreal shows everything the game draws as a model, posed as the game
+poses it, plus its doors and changing lights (unreal/README.md, "The game's models, doors
+and lights in play"):
+- `tools/ue_models.py`: the index of every strip of all 4445 models in the game's and the
+  patch's files (13293 strips; 16 models not readable, 15 of them with several models in a
+  body part), and the street's 199 models as glTF (173 skinned, with flat skeletons whose
+  bones are named by number). `mdl_extract.py` now also reads bones, skin weights and
+  strips (and a mesh's strip group count is only its low 16 bits).
+- `runtime/d3d9/ue_scene.c`: in play mode, draws known as strips (key, triangle count and
+  a checked point) or as brush entities (their first triangle's corners) are Unreal's: the
+  game notes their matrices (c48 on) when drawn into the picture and does not draw them;
+  each frame's models, brush entities, light styles and dynamic lights
+  (`bl_engine_lights.c`, found by reading engine.dll) go to the shared memory
+  `/bl_ue_scene`. The map's static props are left out (read from its prps lump).
+- `tests/ue_export`: brush entities (55 on the street: 22 rotating doors, 13 func_lod, 10
+  func_illusionary, 9 func_brush, 1 door) each as their own mesh in their own space.
+- `build_level.py`: imports the models, tags the props the game moves (`bl_dynamic`), the
+  brush entities (`bl_brush_<model>`) and lights with a light style (`bl_style_<n>`).
+- The plugin: poseable meshes posed bone by bone, static meshes and brush entities moved,
+  lights scaled by their style, the dynamic lights as point lights.
+
+Verified: everything builds (runtime, game, plugin, exporter); the street's level rebuilt in
+the open editor with no errors, the 199 models imported (one character checked: its bones
+come through as b000_Bip01 and so on, its material slots as the glTF's). Not verified: any
+of it in play. Not yet run: whether draws are recognised and put together into the right
+models, whether a brush entity's matrix is in c48 as for models (the game's log prints the
+first few brush entities drawn and where they stand), how bright the dynamic lights are.
+`tools/build_tests.sh` stops at the bake tools, whose link fails on `bl_render_gi` and
+`bl_render_traces_reflections` (not from this change); ue_export was built on its own.
+
+## 2026-11-03: The Unreal Engine 5 version, step 2 part 2 fixed after the first Play
+
+The first Play showed people in their reference pose (arms out), the player's own body in
+front of the camera with its head, characters without the port's textures, and the editor
+crashed when Play stopped.
+- People: the game's last frame (still in `/bl_ue_scene`) showed each person split over
+  several models. Lookalike models share parts: a woman came out as female_citizen, _2, _3
+  and _d, each with some of her bones, the rest at rest. Strips were also listed only at
+  the top level of detail (characters have seven). Now the index lists every level and each
+  strip's material; a draw keeps the models whose part has the texture drawn (the game's
+  name for it, `bl_tex_name`); strips are put together by the bone matrices they share, and
+  each run is the model that has all its strips (`ue_scene.c`). Of a strip's lines, only the
+  slots all of them load are used to tell its run (the others may hold the last draw's bones).
+- Player's body: the game draws it under the camera with the head shrunk away; with its
+  bones now all coming through, Unreal shows it that way too.
+- Characters' textures: `ue_models.py` takes the port's maps for characters
+  (`build/textures/characters`: `_u` colour, `_n` normal, `_r` roughness).
+- Crash on stopping Play: the HUD texture was freed while its last draw was still queued.
+  The plugin now flushes the render commands before it can go (and before a resized HUD
+  replaces it).
+
+Verified: `tools/ue_scene_check.py` (eight people, lookalikes side by side, levels of detail
+0 to 4, one part drawn late, one drawn twice, the constants kept from draw to draw as the
+game's are): 8 models for 8 people, each the right model, every bone at the matrix given. On
+the last real frame, a person whose strips were all in one model posed right (56 of 57
+bones; arms down, the right height). The imported character's skeleton is at rest at the
+origin, bones named as written, materials assigned (checked headless). Everything builds;
+the level rebuilt and saved headless with the character maps (1062 normal and roughness
+maps). Not verified: Play itself (the author's test).
+
+## 2026-11-03: The Unreal Engine 5 version, broken NPC faces (diagnosed)
+
+The author's Play showed every NPC's face torn: dark patches, a flat red-orange block at the
+chin. Checked without a window (UnrealEditor-Cmd with -AllowCommandletRendering, a scene
+capture of the model posed with the game's last frame through the plugin's own conversion,
+and an export of the imported mesh):
+- Pose, bone numbering, texture coordinates (the imported mesh's match the glTF's at every
+  vertex), textures and material instances are all right.
+- The parent materials (M_SurfacePBR, M_SurfacePBRMasked) were not marked for skeletal
+  meshes, so outside the editor Unreal drew people with its default material. Fixed:
+  build_level.py marks them (and marks existing ones); the project's copies are saved.
+- The real cause: the game never draws a face as the model file stores it. Bloodlines
+  faces are shaped by flexes every frame (53 on a head; the eyelids' "neutral" shapes are
+  fully on at rest, and the eyelid and mouth shapes are set by the game's own code), and
+  the game draws them from a dynamic vertex buffer, which play mode does not match. Unreal
+  gets the raw mesh: lips apart, gums and teeth in front of the chin, eyelids open wide.
+  The model file's flex layout was worked out: per mesh, the count and offset at bytes 16
+  and 20 of its 60-byte record; each flex 32 bytes (flex description, four targets, vertex
+  count, offset from the flex, pair); each moved vertex 8 bytes (u16 vertex within the
+  mesh, three half-float deltas). Evaluating the rules with every controller at 0 does not
+  give the resting face (the eyelids are set outside the rules), so the faces must come
+  from what the game draws.
+
+Not done: sending the game's own drawn face vertices to Unreal.
+
+## 2026-11-03: The Unreal Engine 5 version, faces sent as the game draws them
+
+Built, not yet seen in Unreal.
+
+The model files show which parts the game shapes itself. On bum_male, the head's first strip
+group, the molars, the lower teeth and the tongue carry the flexed flag (0x01) and not the
+hardware-skinned one (0x02). The game skins those parts on the CPU and draws them from dynamic
+buffers. The head's other strip groups, the upper teeth and the eyes are drawn as ordinary strips.
+
+Runtime (ue_scene.c, metal_render.m):
+- `ue_face_for`: a draw from dynamic buffers whose texture the game names and whose triangles
+  match a strip in the index with that material (`ue_scene_dynamic_strip`). The check point is
+  not used, because flexes move it. Such a draw is left to Unreal, as matched strips are.
+- `ue_scene_face`: the draw's vertices as its vertex shader puts them in the world. They are
+  weighted by the matrices in the slots their blend indices name, or by c48 when there are no
+  blend indices. They are kept with the draw's triangles.
+- From the first time a material is drawn as a face (logged once: "is drawn as a face"), its
+  ordinary strips are captured the same way, so Unreal gets that material whole.
+- A face drawn from dynamic buffers belongs to the nearest model drawn that has its strip. Its
+  distance is measured to the strips' check points, as their matrices place them, within 48
+  units. A face with no such model is logged.
+- The faces follow the models in /bl_ue_scene. The header's `faces` field takes the first
+  pad word; struct ue_scene_face holds the model's number this frame, the vertex and triangle
+  counts and the material name.
+
+Plugin (BLLinkSubsystem.cpp `ShowFaces`, which now depends on ProceduralMeshComponent):
+- Each actor gets a procedural mesh in the world, with one section per material, made from that
+  material's faces.
+- A section takes the model's own material for its slot, found by name.
+- While a section is drawn, the model's own section for that material is hidden (`ShowMaterialSection`).
+- Tangents are made as Unreal makes them for a mesh. Triangles keep the game's order, which
+  Unreal sees as front faces.
+
+Not verified: that the game's face draws match as expected (the "drawn as a face" lines in
+build/ue_play/game.log say so). Also not verified: how the faces look in Unreal. The eyes still
+use Unreal's mesh, and their iris placement is a separate job.
+
+## 2026-11-03: The Unreal Engine 5 version, blocky dark patches on people (shadows), face fixes
+
+The author's play test showed people with dark, blocky patches and lamp posts in deep shadow.
+Unreal's own on-screen warnings named the cause: "[VSM] Page Pool overflow" and "One Pass
+Projection max lights overflow". The level has 399 lamps that cast shadows, which used up the
+virtual shadow map's default 2048 pages and 16 lights a pixel. The textures and normal maps
+were checked and are right (femcitizenbody: colour, _n, _r).
+- DefaultEngine.ini (the repo's and the project's), [SystemSettings]:
+  r.Shadow.Virtual.MaxPhysicalPages=6144, r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel=32.
+  These take effect when the editor next starts.
+
+game.log from that test: faces were drawn and matched on every map. They were hardware
+skinned (by blend indices and weights) and include body strips the flexes reach (necks, the
+female citizens' body texture, which holds the face). Fixed:
+- Shared teeth and tongues matched another model's line and found no model near them. A face
+  now belongs to a model with any line of its triangles and material.
+- One head (kilpatrick) came out at NaN. A vertex now uses only the slots its strip loads,
+  with the weights renormalised, and a face with any value that is not finite is left out.
+- Vertices in a face's range that no triangle uses are put at its middle, not at the origin
+  (they were stretching the mesh's bounds).
+
+Built (runtime). The plugin's change, a check for missing normals, is copied to the project
+and built when the editor is next closed. Not yet seen.
+
+## 2026-11-03: The Unreal Engine 5 version, people and models drawn inside out
+
+The author reported every person's textures still broken and objects missing textures. I ran
+the editor and the game myself (sm_hub_1) and took screenshots up close, lit and unlit.
+- The streamed faces showed a dark box over the mouth and a flap across the face. Hiding the
+  skinned mesh and the face mesh in turn, then flipping the face triangles live, showed the
+  faces were inside out: from behind a woman, Unreal drew the inside of her face. The game's
+  triangles turn clockwise about their normals (every face triangle disagreed with its normal
+  in Unreal's axes). The earlier entry's "triangles keep the game's order, which Unreal sees as
+  front faces" was wrong.
+- The same was true of every model exported for play (tools/ue_models.py): its glTF triangles
+  turned clockwise, against glTF's rule, so Unreal drew the inside of people, cars and street
+  lights. A street light's base showed its far inner wall, dark when lit: the "missing
+  textures" on objects.
+Fixed:
+- tools/ue_models.py writes each triangle reversed (as ue_export_props.py already did for the
+  map's props).
+- The plugin (ShowFaces) swaps each face triangle's second and third corners.
+- unreal/build_level.py: a glTF's import is checked against its .bin as well as the .gltf
+  (the triangles live in the .bin, so the fixed models were not re-imported at first).
+Rebuilt the plugin, re-exported and re-imported all 200 play models (unreal/setup.sh). Seen in
+my own run: the prostitute's face, body and skirt correct from the front, a street light's
+base solid and lit, other people shaded normally.
+
+Not fixed: the eyes are white. The game draws an eye with two textures, the eyeball (s0,
+models/character/eyes/eyeball2) and an iris per character (s1, for example blue_dark,
+hazel_green), placed by the vertex shader; that draw is not one of the index's strips. Unreal
+has only the eyeball texture on the mesh's own coordinates. Also seen: stopping play in the
+editor crashed it once (a canvas pass during the world's teardown), not looked into yet.
+
+## 2026-11-04: Traced room echo test (Steam Audio, isolated, for judging; superseded below)
+
+- `runtime/d3d9/traced_audio.c`, on only with `BL_TRACED_AUDIO=1` (no menu option). Steam Audio 4.8.1 (`third_party/steamaudio`: its macOS `libphonon.dylib`, universal with arm64, and headers) is loaded with `dlopen` only when the test is on.
+- Each map's surfaces (`bl_bsp.c` hands them over with `bl_audio_note_map`) become one Steam Audio mesh: faces fanned into triangles, displacements as their point grids, brush entities at their origin. Sky, nodraw, `tools/` and see-through faces (but glass) are left out. Each triangle gets one of Steam Audio's eleven materials, guessed from words in its texture name (carpet, tile, concrete, plaster, wood, metal...). Map units are inches; Steam Audio's space is y up, -z ahead, metres.
+- A thread traces four times a second from the world camera (`taa_frame_end` passes `taa_world_cam`'s place and rows): a source at the listener, 8192 rays, 16 bounces, 2 s of first-order Ambisonic response.
+- The game's whole mix (`dsound.c` `mix`) is run through it: mixed to mono, convolved in 1024-frame blocks, decoded to stereo for the camera's facing, scaled by 0.25 (the traced response peaks about three times the mix) and added a block later. The engine's own echo presets are off while the test runs (`+dsp_on 0` added to the command line; `dsp_on` is a ConVar defaulting to 1).
+- The engine mixes all its sounds into one stream before `dsound.dll`, so this is the echo of the room you stand in, not muffling of single sounds behind walls (that needs the engine's mixer).
+- Verified (headless, silent mixer, `sm_asylum_1`): 6922 triangles handed over; traces run; echo peaks 0.15 to 0.24 against mix peaks 0.22 to 0.26. Not verified: how it sounds (a listening test).
+
+## 2026-11-04: Traced room echo for the whole game (replaces the engine's room presets)
+
+- The test above ran the whole finished mix through the echo, music included (the sound schemes mark music `"Dry" "1"`). Now the echo takes the place of the engine's room effect inside its mixer, so only what the engine meant to echo gets it, on every map.
+- The mixer paints each non-dry sound's echo share (`dsp_mix_min` 0.6 to `dsp_mix_max` 0.99 by distance) into a room buffer and runs `DSP_Process` (engine `0x2012F310`, cdecl: idsp, front, rear, count; samples are int pairs) on it with the room handle (`0x21315EE4`, from `0x2012D0B0`). The other three calls in `0x20135AB0` are facing away (`0x2132AD10`), speaker (`0x213163E0`) and water (`0x21316390`), plus spatial (`0x213176D0`); names from the ConVars their presets come from.
+- `modules/engine/instruction_replacements.manual.sci`: `0x2012F310` goes through `bl_engine_DspProcess` (`traced_audio.c`), which gets the room handle's and `dsp_on`'s labels pushed. For the room handle while `dsp_on` is set, the buffer is run through the traced echo (`TA_WET` 0.5 of the response, which peaks about three times its input) and the echo added; every other call goes to the original (`engine_DspProcessOrig`). Until the map is traced the room buffer passes unchanged.
+- The Environmental Effects box on the Sound page is `dsp_on` (GameUI's `DSPEffect`), so it switches the traced echo as it did the presets. No new setting.
+- Steam Audio loads with the game (`dlopen` of `native/third_party/steamaudio/libphonon.dylib` next to `build/tests/boot`); `BL_TRACED_AUDIO`, the full-mix path in `dsound.c` and the `+dsp_on 0` on the command line are gone.
+- Verified (headless, silent mixer): `sm_hub_1` 27088 triangles, traced; `sm_asylum_1` traced; the room buffer carries little at load (the club music is dry). Not verified: how voices and footsteps sound (a listening test).
+
+## 2026-11-04: FSR 3 at native resolution as the smoothing (first as a test, `BL_FSR3=1`; now the default, below)
+
+- The author asked how FSR 3 at native compares with MetalFX's native smoothing (FSR 4 is too heavy at native). This runs AMD's FSR 3 upscaler at 1:1 in place of MetalFX when the Upscaler is None and `BL_FSR3=1`. No menu entry yet; MetalFX stays the default.
+- `third_party/fsr3`: the upscaler's HLSL and the core headers from the FidelityFX SDK (MIT, `SOURCE.txt` names the commit). `tools/fsr3_to_metal.py` turns seven passes (prepare inputs, luma pyramid, shading change pyramid, shading change, prepare reactivity, luma instability, accumulate) into Metal with dxc and spirv-cross and writes `runtime/d3d9/fsr3_shaders.h` (checked in, so the build needs neither tool). Options: HDR input on (the picture can pass 1 on an HDR screen), render-size motion vectors (the same size here), no inverted depth, no sharpening of its own (`taa_copy`'s still follows). The sampler becomes a constexpr one; each kernel's resources are listed by name; the two atomic textures are R32 textures over buffers, rows 256 bytes apart.
+- `runtime/d3d9/fsr3_native.inc` (included in `metal_render.m` before `taa_setup`): the host side from AMD's `ffx_fsr3upscaler.cpp`: its textures and history pairs, the clears (first run, reset, and every frame's nearest-depth and pyramid ones), the constants and the passes in AMD's order, in one compute pass. The game's depth `d = alpha + beta / w` gives FSR 3's view depth terms directly (`alpha`, `beta`, `1/p00`, `1/p11`); units are inches (0.0254 m). No reactive or transparency mask; the exposure left to FSR 3 (1). The depth is copied to an R32 texture first (the shaders read it as a colour texture).
+- `taa_setup` makes FSR 3's textures instead of the MetalFX scaler; `taa_resolve` runs `fsr3_encode` into `taa_out`; with FSR 3 the native jitter spans the whole pixel (Halton, 8 phases, AMD's count at 1:1) instead of half.
+- Verified: all seven kernels and the helpers compile and make pipelines on the Metal device; one headless run (`+load autosave01`, Kilpatrick's office, 1920x1080) ran 700 frames with every frame through FSR 3 and no fault, and frame 600 looks right (no garbage, edges smooth). Not verified: how it looks in motion against MetalFX (user's window test).
+
+## 2026-11-04: FSR 3 is the anti-aliasing with Upscaler None (MetalFX's native path removed)
+
+- The author: "FSR3 native AA should just be the default when upscaling is off", and no menu entry ("a user shouldn't see this").
+- Upscaler None now always runs FSR 3 at 1:1 (`fsr3_native.inc`); `BL_FSR3` is gone, and MetalFX no longer runs with None (no fallback). MetalFX and FSR 4 as upscalers are unchanged, as is MetalFX's half-pixel jitter when it is chosen at native quality.
+- The Upscaler help text (`bl_options.c`) no longer says None uses MetalFX: "None draws it at full size and only smooths the edges." The log line says "none (FSR 3 at full size)".
+- Verified: one headless run, `BL_UPSCALER=none`, `+load autosave01`, 500 frames, every frame through FSR 3, exit 0. Not verified: how it looks in motion (user's window test).
+
+## 2026-11-04: FSR 3's reactive mask from the world view's see-through draws
+
+- The author asked to improve FSR 3 native AA (supersampling too heavy). It had no reactive mask, so smoke, glows and glass leaned on the history like solid surfaces and could smear.
+- A frame's blended draws are spread through its solid ones (decals among the brushes, an asylum frame: about 30 blended in 250), so a copy of the "solid only" picture for AMD's own mask pass (autogen) cannot be taken at one moment. Instead the draws mark it themselves.
+- With Upscaler None the world view's passes on the back buffer get a sixth attachment, `reactive_texture` (R8, cleared with the frame's first pass like the other world-view targets). `d3d_shader_variant reactive` makes the shader (both the translated and the fixed-function ones) write `[[color(5)]]`: a solid draw writes 0 (clearing what it covers); a see-through draw is blended in with Max, by its alpha (SRCALPHA or ONE over INVSRCALPHA), its brightest channel (ONE, ONE) or that times its alpha (SRCALPHA, ONE). Decals (a depth bias), darkening blends (ZERO or DESTCOLOR first: the shadows), draws without colour, depth-only overlays and hair strands leave it alone. `clear_pipeline` carries the attachment (bit 4).
+- `fsr3_native.inc` reads it as FSR 3's `r_reactive_mask` when this frame drew it (otherwise the empty mask). No transparency/composition mask.
+- `BL_TAA_DUMP` also writes the mask as `taa_<slot>_reactive.png` with Upscaler None.
+- Verified: one headless `sm_asylum_1` run, 602 frames, every frame through FSR 3; the mask marks only the bar's light cones (faintly, as bright as they add), walls, floor and props 0; the result picture clean. Not verified: smoke and glows in motion (user's window test).
+
+## 2026-11-04: Hair strands: hidden hair skipped, 8x8 tiles (the asylum bar's slowdown)
+
+- The author saw the asylum bar drop to 17 fps. A window run with `BL_GPU_STATS=2` in the bar: the world drawing, the post traces and the hair strands take most of the frame; the hair alone 3.4 to 8 ms a frame there and nothing elsewhere. Only Jeanette has strand hair (`jeanette_hair_1_hair.bin`, 93246 points, 80395 segments).
+- `hair_run` now opens one encoder per stage (`hair_seg`, `hair_bin`, `hair_fine` in `BL_GPU_STATS=2`). Headless (`+load autosave09`, the elevator hall, Jeanette behind the wall) `hair_fine` took 4.26 ms of a 28 ms frame while drawing nothing: every pixel of every tile her strands project into went through all their segments, only to find each behind the wall.
+- `hair_tiledepth` (new) works out each tile's farthest drawn depth (as w, the way `hair_fine` does each pixel's; 1e30 where nothing is drawn). `hair_seg` and `hair_scatter` leave a segment out of a tile when its nearer end is at or behind that depth: its coverage there is `saturate((ws - w) / fade)` = 0 for every pixel, so the picture is the same. Hidden hair now costs 0.11 ms (the frame 28 to 24 ms).
+- The tiles are 8x8 pixels instead of 16x16 (`hair_fine` a group of 64, segments read 64 at a time; reach 5.66 instead of 11.32): each segment is tested by the pixels near it, a quarter as many. The nearest 8 kept and the blended rest do not depend on the order segments are read, so the result is the same. Jeanette close up in the bar (`SetOrigin((-880,600,-273))`): `hair_fine` 2.23 to 1.70 ms.
+- Verified: headless, the old and new code side by side at that close-up (built in turn, same save and spot): the same hair; the frames differ only by her idle animation and the stage lights between runs. No GPU faults. Not verified: across the room in the author's window.
+- Seen while testing: typing `print FindEntityByName("Jeanette").GetOrigin()` in the console crashes the game (bus error in client.dll at 0x10190F30); `FindPlayer().SetOrigin(...)` works.
+
+## 2026-11-05: Ambient occlusion without its own frame history (the trails)
+
+- The author saw the ambient occlusion ghost and trail behind moving people. Cause: the occlusion kept its own history (`ao_history`, textures 21/22) and its sampling pattern turned every frame under TAA, so the history blended old shadows into new frames; FSR 3 then smoothed the result over time a second time.
+- Now the occlusion is worked out cleanly each frame: a fixed pattern (`ao_a.frame = 0`) with all 3 slices, the 4x4 depth-aware blur, then the full-size step. The `ao_history` shader and its pass are gone; FSR 3 does the only smoothing over time. When bounced light is on it keeps its own turning trace (into texture 21) and the occlusion gets a separate still trace. Contact shadows, haze and the rest still use the unchanged parameters. Strength is unchanged.
+- Verified headless (asylum bar, `autosave09`, `SetOrigin((-880,600,-273))`, `BL_AO=show`, frames 700-705): the dark arc at the lower left and the smears beside the dancers are gone. Frame-to-frame change on a still wall 0.58 to 0.02, whole picture 8.35 to 1.84. Cost: `post_traces` 4.82 to 5.89 ms (the extra trace), `ao_pass4` 1.10 to 0.49 ms. Not verified: in the author's window.
+
+## 2026-11-05: Ambient occlusion: no trails through FSR 3, longer reach
+
+- With its own history gone the author still saw some trailing. Cause: the occlusion is multiplied into the picture before FSR 3, and where it moves over something that stays still (a dancer's occlusion on the floor, her moving arms) the motion vectors say nothing changed, so FSR 3 blended old frames in.
+- `ao_react` (in the AO shader library, run by `fsr3_react` at the start of `fsr3_encode`) compares last frame's applied darkening, moved by the motion vectors, against the range of this frame's in the 3x3 around; past a difference of 0.015 it rises to 1 at 0.065. The result, kept with the see-through draws' mask where larger, is FSR 3's reactive input (which FSR 3.1 reads as shading change: less history, tighter clamp) in `fsr3.react`. The full-resolution occlusion is now drawn into ao_texture 23 and 30 in turn so last frame's is kept (`ao_now`, `ao_before`). Only Upscaler None (FSR 3 at native) uses it.
+- The occlusion's reach (BL_AO_RADIUS) is 64 units instead of 32: room corners, the stage's base and the floor round people darken softly instead of in a thin line. Only the occlusion applied (`ao_a`) takes it; the bounced light's occlusion, the depth copies and the other effects sharing the parameters keep 32.
+- BL_TAA_DUMP_FROM=f (new) starts BL_TAA_DUMP at frame f; its _reactive.png is the mask FSR 3 got.
+- Verified headless (asylum bar, `autosave09`, `SetOrigin((-880,600,-273))`, `BL_AO=show`, frames 700-705; FSR 3's output against its input): pixels more than 16 levels behind around the dancers 0.89% without the mask, 0.12% with it; a still wall unchanged. post_traces about the same. Not verified: in the author's window. Seen, not changed: hard-edged patches on Jeanette's face where her low-poly facets meet.
+
+## 2026-11-18: Release audit: fixes before a first public release
+
+- The whole runtime, the build scripts and the README were read for bugs, unfinished work and waste. Everything below is checked by the build (no warnings) and the unit tests (101 checks, was 87). Not verified: in the game; no run was made.
+- Crashes and wrong pictures: `sheet()` in `bl_options.c` checks the dialog is still the Options screen (Save, Load and message boxes read freed memory); `d3d_render_free` drops a freed surface from the waiting clears before its early return; `flush_clear_of` and `d3d_render_color_fill` use the whole surface as the viewport, so a full clear is not taken for the shadow sheet; `stat_render` registers all 8 colour targets (the reactive mask is at 5); `lamps_run` keys its reach table on the buffer's generation too; `fx_retire` sweeps expired upscalers every frame; the pause menu takes exactly `PAUSE_GLOWS` glows; fan draws are checked against count + 2 indices.
+- Maps: a map that is not read or fails its checks now passes an empty world on, so the previous map's shadows, rain, window light, lighting and echo do not stay. The face index loop is bounded. The shadow remodel reader and the character remodel refuse damaged counts.
+- Room echo (`traced_audio.c`): the trace thread rests unless a sound went through the echo in the last second and the camera moved; a new map is traced at once with its own camera; a refused map clears the echo; the thread is joined at exit; the 5-second debug line is gone. A missing `libphonon.dylib` stops the game with a clear message.
+- Windows layer: a critical section set up twice keeps its slot (`cs_owner`); SIGPIPE is ignored and the open-file limit raised to 4096; a sound buffer smaller than one block is refused; file names with high bytes are converted between code page 1252 and UTF-8 both ways (`bl_cp1252_to_utf8`, `bl_utf8_to_cp1252`), so saves with accented names work.
+- The experimental scene export hooks (`ue_scene.c`) do nothing unless `BL_UE_PLAY` is set, and no longer write through a null list.
+- Build: `tools/build_tests.sh` links again (weak hooks for `bl_audio_note_map`, `bl_render_gi`, `bl_render_traces_reflections`). `tests/zlib_pilot.c` is gone (it tested translated zlib exports that are native now); `runtime_unit` tests the native path through a guest stack instead. New `tools/play.sh` starts the game in a window. README: build order fixed, removed switches dropped, missing ones added, a section on what a fresh build includes.
+- Rebaked Lighting has its help text in the Options screen.
+- Found, not changed (need a run or a decision): no autorelease pool round the game frame on the main thread; per-draw allocations in `setup_draw`; `lightmap_for` copying dynamic draws every frame; the every-frame `hdr_world` copy; the light probes' cache key (it includes the program's date, and nothing writes the cache, so probes have not loaded since 30 October); no application menu (Cmd+Q), no display-sleep hold, fatal errors only in the Terminal; the quest compass covers Santa Monica only.
+
+## 2026-12-02: MTSR as an upscaler choice
+
+- The Video tab's Upscaler drop-down has a fourth choice, MTSR (temporal super resolution, the folder `MTSR` beside `native/`, prebuilt `lib/libMTSR.a`). MetalFX, FSR 4 and None are unchanged. `BL_UPSCALER=mtsr` picks it from the command line. It is saved as number 3, so earlier saved choices keep their meaning.
+- `runtime/d3d9/mtsr_glue.mm` wraps MTSR's C++ interface in two C functions (`bl_mtsr_create`, `bl_mtsr_encode`). `tools/link_boot.sh` builds it into the game only, with the library copied to `build/mtsr/` and `MTSR.metallib` to `build/tests/` (beside the game, so its shaders are not compiled at start). Without `../MTSR` the functions are null (weak, `-U`, also in `build_tests.sh`), and the choice is refused with a log line.
+- `mtsr_setup` / `mtsr_encode` in metal_render.m give it the same picture, depth (Depth32Float, 0 near), motion vectors (scale w, h) and offset as the other scalers. The offset is negated, since MTSR takes it with y down, the opposite of MetalFX. Near and far come from the game's depth terms (`view_proj`). The see-through draws' reactive mask is drawn for it as for None; on frames with none, an all-zero mask is used. It uses the Upscaling Quality setting, down to 3x like FSR 4, and a whole-pixel offset like None. Its sharpening (0.5) follows the Sharpening box. The upscaler is held by fx_retire when replaced. If it can't be made, the game stops and the saved choice goes back to MetalFX.
+- Verified headless (asylum bar, `autosave09`, `SetOrigin((-880,600,-273))`, `BL_UPSCALER=mtsr BL_UPSCALER_QUALITY=quality`, 1280x720 to 1920x1080, frames 700-710): the picture is correct. On still areas (a pillar, the stairs, the ceiling) the output changes 0.13-0.69 levels a frame against 0.41-3.24 in its jittered input. Fine detail is at or above the input's. Not verified: in the author's window; the drop-down itself.
+
+## 2026-12-02: A resolution picked while playing is the real output size
+
+- The author picked 1280x720 on the Video tab and the Metal HUD still showed 1920x1080. A live resolution change only resized the world view: the back buffer, its depth and the window's picture stayed at the game's start-up size, so MTSR went from 640x360 to 1920x1080.
+- Now `out_apply` lets go of the back buffer's and its depth's textures (held by `fx_retire` until no frame in flight uses them) and sets the layer's drawable to the new size. `target_full` makes them at that size (`out_bb`, `out_ds`), and the game's draws, still laid out for its own size, are scaled to them by the existing texture-over-surface scaling (`set_viewport`, partial clears, `d3d_render_stretch`, `d3d_render_read_back`). The upscalers bring the world view up to that size, and macOS scales the picture to the screen. The window and the mouse keep the game's size (`client_w`/`client_h` unchanged).
+- Sizes larger than the game's own are taken live again (the back buffer grows with them). Another shape still needs a restart, as before.
+- Built and linked. Not seen in the author's window.
+
+## 2026-12-08: Strand hair physics with tinyNeDO (Jeanette)
+
+- MTSR at native now jitters over half a pixel, as MetalFX and FSR 4 do (FSR 3 at native, under None, keeps the whole pixel). Built, not run.
+- Jeanette's strand hair swings. tinyNeDO (github.com/wrong-nebula/tinyNeDO, Apache-2.0, cloned to `third_party/tinyNeDO` at 2385370d) is a small neural solver for cloth and soft bodies. Its Metal side has no hair rods, so `runtime/d3d9/hair_sim.inc` adds them in Metal (stretch and bending, as its `rod_grad.wgsl`) and drives tinyNeDO's own Metal kernels from our Metal 4 command buffer. Nothing waits on the CPU. `tools/link_boot.sh` copies its shader and 22.5 KB of weights to `build/tinynedo/`; if they are missing, the game stops with a message.
+- Up to 512 guide strands, spread over the hair, are simulated, using every point of each. Each frame the points as the game animated them are the targets. Roots and points within 0.3 in of the scalp follow them exactly. The rest are pulled back by a spring that is stiff near the scalp and soft from 2 in out (the pigtails). Bending is measured against the pose's own curves, so the styling holds. There is no gravity: the modelled hair already hangs, so the ends swing about the pose instead of sagging below it. Every drawn strand moves with its three nearest guides. Each frame is 2 substeps of 6 solver iterations. The simulation restarts from the pose after a cut, a teleport or a gap of more than a quarter second.
+- The captured strand points are clip positions. `hair_capture` keeps that draw's world-to-clip rows (c8-c11 with the narrower view's y, the half pixel and the TAA offset) and their inverse, so `hs_target`/`hs_apply` go to world space and back. `hair_run` runs it before `hair_seg`. `BL_HAIR_SIM=0` turns it off (a test switch; no menu box).
+- Checked: the build (no warnings); the shaders compiled offline; every buffer slot compared against tinyNeDO's own step (`tinynedo_metal.mm`). Not verified: in the game. No run was made.
+- First run: her hair flew up and out all over (seen in a screenshot). The likely cause, found by reading: the clip-to-world matrix came from the hair draw's own c8-c11, which a character's draw may use for something else (the TAA skips skinned draws for this reason). That put the simulation in a warped space. `hsim_run` now takes the frame's world camera (`taa_world_cam`, the same one the motion vectors use) and adds the draw's half pixel and TAA offset. A frame with no world camera leaves the hair as animated. Also fixed: the solver moves a loose point at most 1.35 cm a substep, so walking would have left the ends behind. Each loose point is now carried along with its strand root's movement each frame (`hs_shift`), and the physics handles only the swing about the head. The offset limit went from 12 in to 6 in. Built; not run.
+- Second run: no better. An offline test of the physics on Jeanette's strand file, with no game (`tests/hair_sim_test.m`), found the real fault. With a still head the hair stayed put, but turning it sent the strands out to the 6 in limit, stretched to 24-35 times their length. Her guide segments average 1.2 cm, some only 1 mm, against tinyNeDO's 2.7 cm. Bending stiffness grows as one over the two segments' lengths, so it was far outside what the solver was trained on. `hs_rest` now scales each bend's strength by its two lengths over 2.7 cm squared. Damping went from 1.2 to 4, and the loose ends' follow spring from 64 to 225 (it was near the frequency of a head turn). Offline, the furthest a loose end leaves the pose: about 0.2 in with a still head, 1.4 in turning the head ±20° (stretch at most x1.2), 1 in turning while walking, and 2.2 in after a sudden 70° turn, settled within a second. Built; not seen in the game.
+- Third run: the hair held its shape but boiled; with `BL_HAIR_SIM=0` the boiling went away. The offline test now also has idle sway and nodding while talking, at uneven frame times, and measures frame-to-frame jitter (the second difference of each drawn point's offset). Nodding drove the drawn strands to jump up to 0.5 in from frame to frame: the solver's 6 iterations leave a slightly different answer each frame. More damping barely helped, and 24 iterations brought it under 0.1 in at four times the cost. Now the guides' offsets from the pose are smoothed (`HSIM_SMOOTH`, a quarter of the way each frame, in `hs_keep`; `hs_apply` reads the smoothed ones), with one solver step a frame instead of two, which is calmer and half the cost. Offline: a still head holds exactly, the worst jump while nodding is 0.04 in, and the loose ends swing about 0.25-0.5 in on head turns and 1 in after a sudden turn, settling within a second. Built; not seen in the game.
+- Fourth run: the boiling was gone but the pigtails hardly moved. Two earlier fixes held them back. Each loose point was carried with its own root's movement, which cancelled most of a head turn's swing. And the solver may move a point only 1.35 cm a step. Now the loose points are carried by the scalp's average movement only (`hs_mean`, then `hs_shift`). Walking still brings the ends along, while a turn or nod is left to the physics. The step limit is now about 11 cm, the follow spring 150 (was 225), and the smoothing an eighth a frame (was a quarter). Swinging freely, strands stretched up to twice their length on sharp turns, so a new pass, `hs_len` (one thread per guide, after each solver step), walks out from the root and puts every rod back to its rest length, correcting the velocity to match. The offline test gained a walk-off-and-stop motion, the peak swing, and a zigzag count (points whose push reverses from one frame to the next, i.e. boiling). Offline, the loose ends now swing up to 3 in on a head turn (was 0.65), 4.6 in after a sudden turn (was 1.2), settling in about a second; 3 in walking off (was 0.65). Stretch is at most x1.06, and the zigzag is the same as the build that looked calm (1.5% of points while nodding). A still head holds exactly. Built; not seen in the game.
+- Fifth run: "near perfect". The author asked for Jeanette's original fringe back, keeping the new pigtails. `tools/hair/make_strands.py` now leaves out the groom's fringe strands (kind 0, 3724 of 12851) and writes after the scalp list a second list: the centres of the game's own triangles to draw as the game draws them. For hair_1 these are the 194 non-scalp triangles, all of them fringe locks (each one's nearest groom strand is a fringe strand). `bl_detail_hair` reads the list (`own`, version 3 only), `hair_swap_for` matches those triangles the same way as the scalp's (`own_ib`), and the draw puts them down with the game's own vertices, texture and states, after the base and before the strands. The new `jeanette_hair_1_hair.bin` has 9127 strands, 59730 points and 50603 segments (was 93246 points), with the same scalp. Run with the old file, the tool gave a byte-identical copy of it, so nothing else changed. Offline physics on the new file: a still head holds, the swing is as before, and the zigzag is 2.1% while nodding. Built; not seen in the game.
+- Sixth run: the game's fringe was back. The author asked for the fringe to have physics too, "soft and subtle". The fringe is the game's own triangles, so a new vertex shader variant, `sway` (d3d9_shader.h), handles it: it writes each vertex's clip position to `[[buffer(24)]]` (two float4 a vertex) and adds the clip offset stored after it. The fringe is drawn from a copy of its vertices (`own_vb`), so the vertex ids start at 0, and the variant is used in the world view only. In `hsim_run` a new kernel, `hs_sway`, takes each vertex to the world and steps a soft spring around it: 3 swings a second, damping 0.45, pushed only by the change in the point's speed. That speed is smoothed (0.15 a frame), so steady walking leaves the fringe where it is and uneven frame times don't shake it. The offset is weighted from 0 at the roots to 1 at the tips by distance from the scalp, eased in. It is limited softly to 0.4 in, never moves in towards the head (from the scalp's middle, now `hs_mean`'s second output), and is written back as a clip offset for the next frame's draw. A first version, driven by the measured frame time, shook the fringe while walking in a quick numeric check, and so did one stepped per frame; smoothing the speed fixed it. Offline (the test now tries the sway on the strand points): a still head stays put (0.001 in), the tips sway up to 0.25 in on head turns, 0.18 in while nodding, and 0.35 in after a sudden turn or when walking starts or stops; the frame-to-frame jitter averages 0.003 in at most. Built; not seen in the game.
+- Seventh run: the GPU stalled ("not done on the GPU after 5 s") once Jeanette was drawn. The strands' own swap carries the same `sway_cap` as the fringe's, so `setup_draw` gave the strand draw the sway variant as well and bound the fringe's buffer (194 triangles' vertices) at `[[buffer(24)]]` over the strands' capture buffer. The strand shader then wrote its 59,730 points far past that buffer's end. The sway variant now applies only to a swap without strands (the fringe's draw). Built; not seen in the game.
+- Eighth run: still stalled on the GPU once, and where it ran the fringe did not move. The per-vertex sway is gone: no vertex shader writes memory during the draw any more. One spring now drives the whole fringe (`hs_sway`, one thread), stepped round the scalp's middle (`hs_mean` mean[1]) at 2.2 swings a second, damped 0.35, at most 0.6 in. It writes the swing's clip-space step to `sway_buf[0]`, and the sway variant adds that times the vertex's weight (`sway_buf` after the first float4; none at the roots, all at the tips) through a read-only `[[buffer(24)]]`. It applies in any pass drawn to the back buffer outside the 2D view, not only once `view_state` is 1. Offline (`tests/hair_sim_test`, Metal validation on): 0.000 in at rest; turn 0.17 in; walk start/stop 0.54 in; jitter mean 0.01 in at most. All 860 dumped vertex shaders compile in the variant. Built; not seen in the game.
+
+## 2026-12-10: Ambient occlusion lighter on people
+- The author saw a dark, odd look around Jeanette's face and asked for the ambient occlusion to be looked at. The occlusion reaches 64 units (BL_AO_RADIUS since 2026-11-05) at power 2.2, the same on everything. A head is about 9 units across, so the hair, collar and shoulders shaded the whole face, and the hard-edged patches where her low-poly facets meet (seen on 2026-11-05) showed through.
+- `ao_apply` (and `ao_show`) now read the reflection info. Where it marks a person (w below -0.5: skin, a character, an eye), only `AO_PEOPLE` (0.3) of the occlusion's strength is applied. The world, its reach and its power are unchanged. This applies only on frames whose info was drawn (`ao_params.people`, 1 otherwise).
+- Built; not seen in the game.
+
+## 2026-12-10: Jeanette's face: bump map on her features only, colour stains lifted
+- Dark, grime-like lines stayed on Jeanette's face with the occlusion lowered on people and with contact shadows off (`BL_CONTACT=0`, the author's run). The cause was her face maps.
+  - `jeanette_face_n.png` (made from the colour picture on 2026-10-26) had hard ridges along every edge of the texture's islands, along the mascara drips and round the brows, plus grain over all the skin.
+  - `jeanette_face_u.png` had mottled dark stains on the forehead, cheeks and chin.
+- `jeanette_face_n.png` keeps its bumps only on the eyes and lids (not the drips), the nose, the lips and the ear (feathered masks; a cut takes off the island edge beside the ear). It is flat everywhere else, about 93% of the map. The renderer's pores (face mask) are unchanged.
+- `jeanette_face_u.png`: dark spots smaller than about 70 texels at 4096 are lifted to the skin round them, on plain skin only: not the eyes and their make-up, brows, nose, lips, ear or the hair pieces. The skin round them is a grey closing at quarter size; it keeps the edge between the white paint and the tan skin. Pore-sized grain (under 3 texels) and the alpha are kept. Written in place, no backup (as before for her textures).
+- Not seen in the game.
+- The author saw no change in the game and asked for her face to go back to the game's own. `jeanette_face_u.png`, `_r.png` and `_n.png` were copied back from `build/textures/characters_backup/jeanette_face_skirt_before_newtex/`: the game's own face artwork as it was before the author's new picture (2026-10-26). The skirt was not touched. The author's picture is still in `.../jeanette/Newtex/`.
+- 2026-12-11: The author asked for her original textures, not upscaled ones. `jeanette_face_u.png`, `_r.png` and `_n.png` were removed from the jeanette folder (copies stay in `characters_backup/jeanette_face_skirt_before_newtex/`), and her face's line was taken out of `normals.txt`. The game now draws its own face texture, with no upscale, no made-up bump map and no roughness map. Her other textures (body, skirt, hair) are unchanged. Found along the way: the dark lines on her face went away only with everything off (`BL_DETAIL=0` plus `BL_UPSCALE=0` and the effects). Turning off only `BL_DETAIL`, the sharpening, or the shadows and contact shadows left them.
+- 2026-12-11: The author compared her with the original game in the same scene: theirs is matte and evenly lit, ours was glossy with harsher light. Her face texture is now drawn exactly as the game draws it (`drawn_as_game` in metal_render.m, a list of texture names). There is no ps_detail lighting, shine, bumps or pores on it, and it is not split and rounded. Other characters and her body, hair and eyes are unchanged. Built; not yet seen.
+
+## 2026-12-11: Jeanette's face lines: the surface depth's rounded edges on characters
+
+- Cause found: "Surface Depth" (BL_SURFACE_DEPTH, default on, not in the author's saved settings) rounds outside corners from each draw's flat facing (bevel_run). Characters wrote their facing too, so the creases between a low-poly face's triangles (nose sides, brow ridge, cheeks) were taken for corners: colour smeared across them and the ridge brightened 18%. That was the bright stripe down her nose, the dark lines beside it and the brows looking lifted off the face. The earlier texture and lighting changes never reached it (her face goes through the game's own shader with Skin Scattering off).
+- How found (headless, the author's go-ahead): `autosave09`, `SetOrigin((-905,450,-273))`, `BL_DRAW_STATS=740 BL_DRAW_DUMP=p1708:3` (her face's main draw) with `BL_DUMP_FRAME=741`. Her mesh, constants and texture rebuilt offline with the game's own vertex lighting came out soft and even, like the original game; ours had the stripe already in the HDR picture, with lamp shadows off as well. Her in-game normals are smooth; the near light is the map's own (`light` at -924 478 -192).
+- Fix: skinned draws use surface variant 3, which writes a cleared facing (d3d9_shader.c), so bevel_run leaves characters alone. Walls, props and the rest unchanged.
+- New debug aid: with BL_DUMP_DIR, BL_DRAW_DUMP also writes an indexed draw's stream-0 vertices and indices as `draw_<n>_mesh.bin` (header: nverts, stride, prims, index size, min index).
+- Verified headless (same spot, frame 741/742): the stripe and lines are gone and her face matches the offline rebuild of the game's output. Not verified: the author's own window.
+
+## 2026-12-23: Release audit: the second round of fixes
+
+Checked without the game: nothing here has been seen in a running game yet.
+
+- **Memory.** No clean-up scope (autorelease pool) surrounded a game frame, so Metal's pass objects were never freed. `frame_scope` (metal_render.m) ends one with each frame shown. `tests/render_loop.m`, new, draws 4000 frames with the real renderer: 145.78 MB at frame 1000 and 146.03 MB at frame 4000 (148.88 and 155.69 MB before).
+- **Map loading.** A map's file is read once and shared (`bl_map_file`), its surfaces go straight to the lighting rebake (`bl_map_note` is in lm_bake.m now), and each folder's pack lists are kept. The map before's textures are dropped within 64 frames instead of 300 (`mtl4_drop_unused`). A damaged map no longer reads outside its file (three checks in bl_bsp.c and bl_props.c); `tests/map_damage.c`, new, reads damaged copies under the address checker.
+- **Light probes for characters are gone** (`gi_probes.m`, `tests/gi_view.m`, `BL_GI_MIX`, `BL_GI_LOG`). Their files were matched by the program's date, so they had not loaded since 30 October. The Global Illumination box is the screen's own light alone, as it has been since.
+- **Upscalers.** The Video tab lists only those the build has. FSR 4 with a resolution above 3840x2160 used to end the game: the size is refused before it is saved, and the game's own "Please note" box says why.
+- **Drawing.** The world view is copied only for the rain and the pause menu; Escape reaches the game once the copy is there (0.1 s at most). Shadow cells left by people long gone no longer crowd out those drawn last. A pipeline that fails is logged once, not tried at every draw. A texture taken as changing gets its upscaled version back after 600 still frames. A character left out of the live lamps' trace leaves no stray triangles. Turning Rebaked Lighting off with HDR on no longer restarts the lighting load each frame. The hair physics no longer reads past the arrays it copies.
+- **Mac.** A menu bar with Hide, Hide Others, Show All, Quit and Minimize (Cmd+Q closes as the close button does); the screen stays awake while the game is in use; a trackpad scrolls in whole wheel notches; a borderless picture stays below a camera; a crash, a fatal error and the game's message boxes show in a window.
+- **Windows layer.** 46 calls that ended the game now fail as Windows documents (`bl_unsupported.c`); no module uses the 22 left. Caught errors no longer use up the 256 nested calls. A disk that tells upper and lower case apart works. Saves that cannot be copied to the new folder are reported, and a copy that stops half way is not taken for the whole.
+- **Publishing.** The needed tinyNeDO files are in `third_party/nedo`, Steam Audio is the Apple silicon half with its licences, and the project has `LICENSE` (GPL version 3) and `THIRD_PARTY_NOTICES.md`. `fsr3_shaders.h` carries AMD's MIT text alone. `tools/fresh_copy.sh`, new, builds from only what git would publish. The textures drawn exactly as the game draws them are listed in `assets/drawn_as_game.txt`, not in code.
+- **Tests.** `build_tests.sh` also builds `hair_sim_test`, `ue_scene_unit`, `map_damage` and `render_loop`. `objects_unit` could fail on a busy Mac because its readers had not started; it now waits for them.
+- **Open.** vtmb-tweaks holds the text of GPL version 2 and names no version; its author has to say whether version 3 is all right too.

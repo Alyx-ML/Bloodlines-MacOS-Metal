@@ -52,7 +52,7 @@ static int take(uintptr_t *pcs)
 
 static void name(uintptr_t pc, char *out, size_t len)
 {
-    Dl_info di;
+    Dl_info di = {0};
     if (dladdr((const void *)pc, &di) && di.dli_sname)
         snprintf(out, len, "%s+%lu", di.dli_sname, (unsigned long)(pc - (uintptr_t)di.dli_saddr));
     else if (di.dli_fname) {

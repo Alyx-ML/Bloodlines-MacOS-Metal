@@ -1,5 +1,7 @@
 #include <dlfcn.h>
 // COM object table and the IUnknown / resource methods shared by every D3D9 object.
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,25 +14,50 @@ _Noreturn void bl_com_unimplemented(const char *method)
     bl_fatal("unimplemented COM method %s", method);
 }
 
-static struct obj **table;
-static uint32_t ntable, captable;
+// The objects by index (the guest object's second word), in blocks that never move once
+// made: the sound threads (Miles, Bink) look objects up while the game's thread makes
+// textures, so a lookup must never see the table being moved. Made and freed under a lock;
+// freed indices are given out again.
+#define OBJ_BLOCK 4096
+#define OBJ_BLOCKS 4096
+typedef _Atomic(struct obj *) obj_slot;
+static _Atomic(obj_slot *) blocks[OBJ_BLOCKS];
+static _Atomic uint32_t nslots;  // indices given out so far
+static uint32_t *free_slots, nfree, capfree;
+static pthread_mutex_t table_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static obj_slot *slot_of(uint32_t i)
+{
+    obj_slot *b = atomic_load_explicit(&blocks[i / OBJ_BLOCK], memory_order_acquire);
+    return b ? &b[i % OBJ_BLOCK] : NULL;
+}
 
 struct obj *obj_new(enum obj_type type, uint32_t vtbl)
 {
-    if (ntable == captable) {
-        captable = captable ? 2 * captable : 1024;
-        table = realloc(table, captable * sizeof *table);
-        if (!table) bl_fatal("out of memory");
-    }
     struct obj *o = calloc(1, sizeof *o);
+    if (!o) bl_fatal("out of memory");
     static uint64_t serials;
     o->type = type;
     o->refs = 1;
-    o->serial = ++serials;
     o->guest = bl_guest_malloc(8);
     G32(o->guest) = vtbl;
-    G32(o->guest + 4) = ntable;
-    table[ntable++] = o;
+    pthread_mutex_lock(&table_lock);
+    o->serial = ++serials;
+    uint32_t i;
+    if (nfree) i = free_slots[--nfree];
+    else {
+        i = atomic_load(&nslots);
+        if (i / OBJ_BLOCK >= OBJ_BLOCKS) bl_fatal("more than %u D3D9 objects", OBJ_BLOCK * OBJ_BLOCKS);
+        if (!blocks[i / OBJ_BLOCK]) {
+            obj_slot *b = calloc(OBJ_BLOCK, sizeof *b);
+            if (!b) bl_fatal("out of memory");
+            atomic_store_explicit(&blocks[i / OBJ_BLOCK], b, memory_order_release);
+        }
+        atomic_store(&nslots, i + 1);
+    }
+    G32(o->guest + 4) = i;
+    atomic_store_explicit(slot_of(i), o, memory_order_release);
+    pthread_mutex_unlock(&table_lock);
     return o;
 }
 
@@ -38,8 +65,23 @@ struct obj *obj_of(uint32_t guest)
 {
     if (!guest) return NULL;
     uint32_t i = G32(guest + 4);
-    if (i >= ntable || !table[i] || table[i]->guest != guest) bl_fatal("0x%08x is not a D3D9 object", guest);
-    return table[i];
+    obj_slot *s = i < atomic_load(&nslots) ? slot_of(i) : NULL;
+    struct obj *o = s ? atomic_load_explicit(s, memory_order_acquire) : NULL;
+    if (!o || o->guest != guest) bl_fatal("0x%08x is not a D3D9 object", guest);
+    return o;
+}
+
+// The object's index free again (under table_lock).
+static void slot_free(struct obj *o)
+{
+    uint32_t i = G32(o->guest + 4);
+    atomic_store_explicit(slot_of(i), NULL, memory_order_release);
+    if (nfree == capfree) {
+        capfree = capfree ? 2 * capfree : 1024;
+        free_slots = realloc(free_slots, capfree * sizeof *free_slots);
+        if (!free_slots) bl_fatal("out of memory");
+    }
+    free_slots[nfree++] = i;
 }
 
 void d3d_render_free(struct obj *o);
@@ -56,13 +98,17 @@ static void obj_free(struct obj *o)
         d3d_render_forget(s);
         d3d_render_free(s);
         if (s->mem) bl_guest_free(s->mem);
-        table[G32(s->guest + 4)] = NULL;
+        pthread_mutex_lock(&table_lock);
+        slot_free(s);
+        pthread_mutex_unlock(&table_lock);
         bl_guest_free(s->guest);
         free(s);
     }
     free(o->subs);
     if (o->mem) bl_guest_free(o->mem);
-    table[G32(o->guest + 4)] = NULL;
+    pthread_mutex_lock(&table_lock);
+    slot_free(o);
+    pthread_mutex_unlock(&table_lock);
     bl_guest_free(o->guest);
     free(o);
 }

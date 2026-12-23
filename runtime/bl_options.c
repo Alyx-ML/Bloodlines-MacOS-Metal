@@ -153,7 +153,9 @@ static int dialog_open(void) { return dialog && field(dialog, 0) == options_vtab
 static uint32_t games;
 static double games_seen;
 static int games_open(void) { return games && now() - games_seen < 0.25; }
-static uint32_t sheet(void) { return dialog ? field(dialog, 0xe4) : 0; }
+// Only while the block still holds an options dialog: it is deleted on close and its memory
+// reused, and the Load, Save and message boxes paint labels too (paint_label asks for page()).
+static uint32_t sheet(void) { return dialog && field(dialog, 0) == options_vtable ? field(dialog, 0xe4) : 0; }
 static uint32_t page(void) { return sheet() ? field(sheet(), 0x70) : 0; }
 static int tab_count(void) { return (int)field(sheet(), 0x64); }
 static uint32_t tab(int i) { return field(field(sheet(), 0x6c), i * 4); }
@@ -517,9 +519,8 @@ static int hovered_vp(void *cpu, uint32_t mouse, uint32_t p)
 static const char *const descriptions[][2] = {
     { "Resolution", "The size of the picture. Higher is sharper, lower is faster." },
     { "Display Mode", "In a window, a borderless window over the whole screen, or full screen." },
-    { "Upscaler", "What enlarges the picture to the screen's size: Apple's MetalFX or AMD's FSR 4. Both "
-                  "also smooth jagged edges. None draws it at full size with MetalFX smoothing the edges "
-                  "only." },
+    { "Upscaler", "What enlarges the picture to the screen's size: Apple's MetalFX, AMD's FSR 4 or MTSR. "
+                  "All also smooth jagged edges. None draws it at full size and only smooths the edges." },
     { "Upscaling Quality", "How big the picture is drawn before it is enlarged. Native draws it at full "
                            "size; the lower settings are faster but softer. Not used with no upscaler." },
     { "Image Quality", "The game's own edge smoothing and texture filtering. Here the upscaler smooths "
@@ -528,14 +529,17 @@ static const char *const descriptions[][2] = {
     { "Lighting", "How the world is lit. Higher looks better and costs more." },
     { "Bump Mapping", "Relief on walls, floors and characters from their surface maps." },
     { "Shadows", "How characters and objects cast shadows. Enhanced gives sharp shadows with soft edges "
-                 "from the lamps around them." },
+                 "from the lamps around them. Raytraced lights the street lamps live, so every character "
+                 "casts a shadow from each lamp near it." },
     { "Shadow Count", "How many shadows are drawn at once." },
     { "Particles", "How much smoke, sparks, dust and blood the effects throw." },
     { "Geometric Detail", "How far away models keep their full detail." },
     { "Gamma", "How bright the darker shades are. Raise it if the night is too dark to see." },
     { "Combat Effects", "The flashes and blood of hits in a fight." },
-    { "Global Illumination", "Light from the lamps in the scene filling the shadows, on top of the game's "
-                             "own lighting." },
+    { "Global Illumination", "Light thrown from everything around onto what is near it: signs, neon "
+                             "and lit windows light the street, the walls and the people beside them in "
+                             "their colour, even when you look away, and the shadows take their light "
+                             "from where it comes." },
     { "Bounced Light", "Light thrown back off nearby walls and floors, taking on their colour." },
     { "Ambient Occlusion", "Soft shade in corners, in creases and where objects meet the ground." },
     { "Volumetric Light", "Haze in the light of lamps and windows, with beams where walls, pillars and "
@@ -552,13 +556,20 @@ static const char *const descriptions[][2] = {
                    "time the game starts." },
     { "Frame Generation", "A picture made between each two of the game's, so a 120 Hz screen shows 120 "
                           "frames a second while the game runs at its usual 60. Moving fast, small things "
-                          "can smear a little, and what you do shows about a hundredth of a second later." },
+                          "can smear a little, and what you do shows about a hundredth of a second later. "
+                          "Off without the frame cap (BL_FPS_MAX=0)." },
+    { "Rebaked Lighting", "Each area's lighting worked out again: softer shadows, light from the sky and "
+                          "light bounced off walls and floors. Shows where an area has its new lighting." },
     { "Reflections", "Shiny floors, glass and puddles reflect what is around them." },
+    { "Raytraced Reflections", "Reflections traced through the whole scene, so they show what is off the "
+                               "screen or hidden behind something too, characters included. Needs no other box." },
     { "Skin Scattering", "Light passing softly into skin, so faces look less waxy." },
     { "Smooth Characters", "Rounder characters, without the corners of their original shapes." },
     { "Skin Detail", "Fine pores and creases on faces and hands." },
     { "Rain Effects", "Where it rains, streets and pavements turn dark and shiny, with puddles that "
                      "reflect the lights and ripple in the rain. Grass, dirt and sand stay as they are." },
+    { "Surface Depth", "The mortar between bricks and stones sits deeper in shadow, and the corners of "
+                       "walls, steps and frames are rounded a little." },
     { "Full-Size Textures", "The sharper, upscaled walls, floors and objects at their full size. Off, they "
                             "load a size smaller and take a quarter of the memory: for Macs with 8 GB. "
                             "Shows from the next area loaded." },
@@ -571,7 +582,8 @@ static const char *const descriptions[][2] = {
     { "Auto Renew Disciplines", "A discipline starts again by itself when it runs out, while you have "
                                 "the blood for it." },
     { "Show Damage Floaters", "Numbers rise from those you hit, showing the damage." },
-    { "Quest Compass", "A marker at the top of the screen pointing the way to your quest." },
+    { "Quest Compass", "A marker at the top of the screen pointing the way to your quest. For now it "
+                       "knows the quests of Santa Monica; elsewhere the strip shows only the directions." },
     { "Skip Intro Movies", "Starts the game at the main menu, without the company logos first." },
     { "First-person Body", "Look down to see your own body, legs and feet." },
     { "Field of View", "How wide you see, in degrees. The game's own is 75; higher shows more at the "

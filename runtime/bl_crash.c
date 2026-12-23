@@ -4,6 +4,7 @@
 #include <execinfo.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,21 @@ static const char *sig_name(int sig)
     case SIGFPE: return "Floating point exception";
     default: return "?";
     }
+}
+
+// Shows a message on the screen in a window game (BL_WINDOW): the Terminal is out of sight
+// then. Another program shows it, so it stays when this one ends, and the text goes to it as
+// an argument, never as part of its script.
+void bl_show_error(const char *text)
+{
+    extern char **environ;
+    static char *const script[] = {"on run argv", "tell current application to activate",
+                                   "display alert \"Vampire: The Masquerade - Bloodlines\" message (item 1 of argv) as critical",
+                                   "end run"};
+    if (!getenv("BL_WINDOW")) return;
+    char *argv[] = {"osascript", "-e", script[0], "-e", script[1], "-e", script[2], "-e", script[3], "--", (char *)text, NULL};
+    pid_t pid;
+    posix_spawn(&pid, "/usr/bin/osascript", NULL, NULL, argv, environ);
 }
 
 static void report(int sig, siginfo_t *info, void *vctx)
@@ -84,6 +100,8 @@ static void report(int sig, siginfo_t *info, void *vctx)
         void bl_guest_backtrace(uint32_t sp);
         bl_guest_backtrace(bl_vm_stack_guard(g) ? bl_vm_stack_guard(g) : g + 4);
     }
+    bl_show_error("The game stopped because of an error.\n\n"
+                  "The Terminal window it was started from shows the details.");
     _exit(128 + sig);
 }
 

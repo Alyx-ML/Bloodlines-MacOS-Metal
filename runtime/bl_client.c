@@ -176,7 +176,7 @@ void bl_client_BodyShown(_cpu *cpu)
 {
     uint32_t draw = eax != 0;
     if (!draw && bl_camera_body()) draw = 1, body_entity = esi, body_index = *(const uint32_t *)REG2PTR(esi + 0x44);
-    else if (draw) body_entity = 0;  // third person: as the game draws it
+    else if (draw) body_entity = 0, body_placed = 0;  // third person: as the game draws it
     *(uint32_t *)REG2PTR(esp) = draw;
 }
 
@@ -226,7 +226,7 @@ void bl_client_BodyBones(_cpu *cpu)
     static int nhead;
     static uint16_t head[MAX_BONES];
     uint32_t ent = esi, hdr = ebx;
-    if (!body_placed || ent != body_entity || !hdr || !bl_camera_body()) return;
+    if (!body_placed || !body_entity || ent != body_entity || !hdr || !bl_camera_body()) return;
     if (hdr != hdr_seen) {
         hdr_seen = hdr, nhead = 0;
         int n = *(const int32_t *)REG2PTR(hdr + 0xf0);

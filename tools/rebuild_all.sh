@@ -33,12 +33,31 @@ for m in $MODULES; do
         [ -n "$src" ] && break
     done
     if [ -z "$src" ]; then echo "$m: no DLL with the pinned hash under $GAME"; exit 1; fi
+    # Which Unofficial Patch it is from: the pins after hashes.txt's 12.0 heading are 12.0's.
+    ver="$(awk -v h="$want" '/^# Unofficial Patch 12.0/ { v = "12.0" } $1 == h { print v ? v : "11.1"; exit }' "$HERE/modules/hashes.txt")"
+    if [ "$ver" = "12.0" ]; then
+        echo "$m: warning: the Unofficial Patch 12.0 DLL ($src). 12.0's fixes live in its Windows loader," \
+             "which this port does not run: the main menu flickers and lists only the 4:3 resolutions." \
+             "Use 11.1's DLLs where you can." >&2
+    fi
     start=$(date +%s)
     if sh "$HERE/tools/recompile_module.sh" "$src" "$m" > "$HERE/build/logs/$m.log" 2>&1; then
         echo "$m: ok, $(( $(date +%s) - start )) s"
+        echo "$ver" > "$HERE/build/$m/patch_version"
     else
         echo "$m: FAILED after $(( $(date +%s) - start )) s (build/logs/$m.log)"
         grep -v xcrun "$HERE/build/logs/$m.log" | tail -5
         exit 1
     fi
 done
+# The modules 12.0 replaced must all be from one patch: 11.1's and 12.0's code do not mix.
+mixed=""
+for m in $(awk '/^# Unofficial Patch 12.0/ { on = 1; next } on && NF == 2 { print $2 }' "$HERE/modules/hashes.txt"); do
+    [ -f "$HERE/build/$m/patch_version" ] && mixed="$mixed $m=$(cat "$HERE/build/$m/patch_version")"
+done
+case "$mixed" in
+*=11.1*=12.0* | *=12.0*=11.1*)
+    echo "error: these modules are from different Unofficial Patch versions:$mixed" >&2
+    echo "Rebuild them all from one version (11.1 preferred)." >&2
+    exit 1 ;;
+esac

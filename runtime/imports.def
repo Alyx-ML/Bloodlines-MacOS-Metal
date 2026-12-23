@@ -4,7 +4,8 @@
 #
 # The handler receives the stack arguments as uint32_t (guest addresses stay guest
 # addresses) and returns eax when `ret` is given. `-` means not implemented yet:
-# the import traps with its name, so missing pieces show up at run time.
+# the import stops the game with its name, so missing pieces show up at run time (no
+# module of the game calls any of those).
 # gen_imports.py turns this file into build/runtime/imports.llasm.
 
 msvcrt!malloc        1 cdecl  bl_msvcrt_malloc  ret
@@ -131,7 +132,7 @@ kernel32!WideCharToMultiByte              8 stdcall bl_k32_WideCharToMultiByte r
 kernel32!WriteFile                        5 stdcall bl_k32_WriteFile ret
 kernel32!lstrlenA                         1 stdcall bl_k32_lstrlenA ret
 
-user32!DialogBoxParamA                  5 stdcall -
+user32!DialogBoxParamA                  5 stdcall bl_no_DialogBoxParamA ret
 user32!EndDialog                        2 stdcall bl_u32_EndDialog ret
 user32!EnumWindows                      2 stdcall bl_u32_EnumWindows ret
 user32!GetCursorPos                     1 stdcall bl_u32_GetCursorPos ret
@@ -164,51 +165,51 @@ ws2_32!ws2_32_ord112                    1 stdcall bl_ws2_ws2_32_ord112 ret
 # traps are not used.
 advapi32!RegEnumKeyExA                    8 stdcall bl_adv_RegEnumKeyExA ret
 advapi32!RegOpenKeyA                      3 stdcall bl_adv_RegOpenKeyA ret
-advapi32!RegQueryInfoKeyA                 0 stdcall -
+advapi32!RegQueryInfoKeyA                 12 stdcall bl_no_RegQueryInfoKeyA ret
 advapi32!RegQueryValueA                   4 stdcall bl_adv_RegQueryValueA ret
 d3d9!Direct3DCreate9                  1 stdcall bl_d3d9_Direct3DCreate9 ret
 dinput8!DirectInput8Create               5 stdcall bl_dinput_DirectInput8Create ret
 gdi32!BitBlt                           9 stdcall bl_gdi_BitBlt ret
-gdi32!CreateBitmap                     0 stdcall -
-gdi32!CreateCompatibleBitmap           0 stdcall -
+gdi32!CreateBitmap                     5 stdcall bl_no_CreateBitmap ret
+gdi32!CreateCompatibleBitmap           3 stdcall bl_no_CreateCompatibleBitmap ret
 gdi32!CreateCompatibleDC              1 stdcall bl_gdi_CreateCompatibleDC ret
 gdi32!CreateDIBSection                6 stdcall bl_gdi_CreateDIBSection ret
 gdi32!CreateFontA                        14 stdcall bl_gdi_CreateFontA ret
-gdi32!CreatePen                        0 stdcall -
-gdi32!CreateRectRgn                    0 stdcall -
-gdi32!DPtoLP                           0 stdcall -
+gdi32!CreatePen                        3 stdcall bl_no_CreatePen ret
+gdi32!CreateRectRgn                    4 stdcall bl_no_CreateRectRgn ret
+gdi32!DPtoLP                           3 stdcall bl_no_DPtoLP ret
 gdi32!DeleteDC                        1 stdcall bl_gdi_DeleteDC ret
 gdi32!DeleteObject                       1 stdcall bl_gdi_DeleteObject ret
 gdi32!ExtTextOutA                     8 stdcall bl_gdi_ExtTextOutA ret
 gdi32!ExtTextOutW                     8 stdcall bl_gdi_ExtTextOutW ret
 gdi32!GetCharABCWidthsA               4 stdcall bl_gdi_GetCharABCWidthsA ret
 gdi32!GetCharABCWidthsW               4 stdcall bl_gdi_GetCharABCWidthsW ret
-gdi32!GetDIBits                        0 stdcall -
+gdi32!GetDIBits                        7 stdcall bl_no_GetDIBits ret
 gdi32!GetDeviceCaps                    2 stdcall bl_gdi_GetDeviceCaps ret
 gdi32!GetGlyphOutlineA                7 stdcall bl_gdi_GetGlyphOutlineA ret
-gdi32!GetPixel                         0 stdcall -
+gdi32!GetPixel                         3 stdcall bl_no_GetPixel ret
 gdi32!GetStockObject                   1 stdcall bl_gdi_GetStockObject ret
 gdi32!GetTextMetricsA                 2 stdcall bl_gdi_GetTextMetricsA ret
-gdi32!LPtoDP                           0 stdcall -
+gdi32!LPtoDP                           3 stdcall bl_no_LPtoDP ret
 gdi32!MoveToEx                        4 stdcall bl_gdi_MoveToEx ret
-gdi32!Polyline                         0 stdcall -
+gdi32!Polyline                         3 stdcall bl_no_Polyline ret
 gdi32!SelectObject                       2 stdcall bl_gdi_SelectObject ret
 gdi32!SetBkColor                      2 stdcall bl_gdi_SetBkColor ret
 gdi32!SetBkMode                          2 stdcall bl_gdi_SetBkMode ret
-gdi32!SetMapMode                       0 stdcall -
-gdi32!SetPixel                         0 stdcall -
-gdi32!SetRectRgn                       0 stdcall -
+gdi32!SetMapMode                       2 stdcall bl_no_SetMapMode ret
+gdi32!SetPixel                         4 stdcall bl_no_SetPixel ret
+gdi32!SetRectRgn                       5 stdcall bl_no_SetRectRgn ret
 gdi32!SetStretchBltMode                2 stdcall bl_gdi_SetStretchBltMode ret
 gdi32!SetTextAlign                    2 stdcall bl_gdi_SetTextAlign ret
 gdi32!SetTextColor                       2 stdcall bl_gdi_SetTextColor ret
-gdi32!SetViewportOrgEx                 0 stdcall -
+gdi32!SetViewportOrgEx                 4 stdcall bl_no_SetViewportOrgEx ret
 gdi32!StretchBlt                       11 stdcall bl_gdi_StretchBlt ret
-kernel32!Beep                             0 stdcall -
+kernel32!Beep                             2 stdcall bl_no_Beep ret
 kernel32!CreateDirectoryW                2 stdcall bl_k32_CreateDirectoryW ret
 kernel32!CreateFileW                     7 stdcall bl_k32_CreateFileW ret
 kernel32!CreateMutexA                     3 stdcall bl_k32_CreateMutexA ret
 kernel32!CreatePipe                       4 stdcall bl_k32_CreatePipe ret
-kernel32!CreateProcessA                   0 stdcall -
+kernel32!CreateProcessA                   10 stdcall bl_no_CreateProcessA ret
 kernel32!CreateProcessW                  10 stdcall bl_k32_CreateProcessW ret
 kernel32!CreateSemaphoreA                 4 stdcall bl_k32_CreateSemaphoreA ret
 kernel32!DeleteFileW                     1 stdcall bl_k32_DeleteFileW ret
@@ -219,12 +220,12 @@ kernel32!FindNextFileW                   2 stdcall bl_k32_FindNextFileW ret
 kernel32!FormatMessageA                   7 stdcall bl_k32_FormatMessageA ret
 kernel32!FreeConsole                     0 stdcall bl_k32_FreeConsole ret
 kernel32!GetCommandLineW                 0 stdcall bl_k32_GetCommandLineW ret
-kernel32!GetConsoleMode                   0 stdcall -
+kernel32!GetConsoleMode                   2 stdcall bl_no_GetConsoleMode ret
 kernel32!GetConsoleScreenBufferInfo      2 stdcall bl_k32_GetConsoleScreenBufferInfo ret
 kernel32!GetCurrentDirectoryW            2 stdcall bl_k32_GetCurrentDirectoryW ret
 kernel32!GetDiskFreeSpaceA                5 stdcall bl_k32_GetDiskFreeSpaceA ret
 kernel32!GetDriveTypeW                   1 stdcall bl_k32_GetDriveTypeW ret
-kernel32!GetExitCodeProcess               0 stdcall -
+kernel32!GetExitCodeProcess               2 stdcall bl_no_GetExitCodeProcess ret
 kernel32!GetFileAttributesA               1 stdcall bl_k32_GetFileAttributesA ret
 kernel32!GetFileAttributesW              1 stdcall bl_k32_GetFileAttributesW ret
 kernel32!GetFileInformationByHandle       2 stdcall bl_k32_GetFileInformationByHandle ret
@@ -232,7 +233,7 @@ kernel32!GetFileSize                      2 stdcall bl_k32_GetFileSize ret
 kernel32!GetFileTime                      4 stdcall bl_k32_GetFileTime ret
 kernel32!GetFullPathNameW                4 stdcall bl_k32_GetFullPathNameW ret
 kernel32!GetLargestConsoleWindowSize     1 stdcall bl_k32_GetLargestConsoleWindowSize ret
-kernel32!GetLogicalDriveStringsA          0 stdcall -
+kernel32!GetLogicalDriveStringsA          2 stdcall bl_k32_GetLogicalDriveStringsA ret
 kernel32!GetLogicalDrives                 0 stdcall bl_k32_GetLogicalDrives ret
 kernel32!GetModuleFileNameW              3 stdcall bl_k32_GetModuleFileNameW ret
 kernel32!GetProcessTimes                  5 stdcall bl_k32_GetProcessTimes ret
@@ -240,7 +241,7 @@ kernel32!GetProfileStringA                5 stdcall bl_k32_GetProfileStringA ret
 kernel32!GetSystemDirectoryA              2 stdcall bl_k32_GetSystemDirectoryA ret
 kernel32!GetSystemTimeAsFileTime          1 stdcall bl_k32_GetSystemTimeAsFileTime ret
 kernel32!GetTempPathA                     2 stdcall bl_k32_GetTempPathA ret
-kernel32!GetThreadContext                 0 stdcall -
+kernel32!GetThreadContext                 2 stdcall bl_no_GetThreadContext ret
 kernel32!GetTickCount                     0 stdcall bl_k32_GetTickCount ret
 kernel32!GetWindowsDirectoryA             2 stdcall bl_k32_GetWindowsDirectoryA ret
 kernel32!GlobalAlloc                      2 stdcall bl_k32_GlobalAlloc ret
@@ -251,7 +252,7 @@ kernel32!GlobalSize                       1 stdcall bl_k32_GlobalSize ret
 kernel32!GlobalUnlock                     1 stdcall bl_k32_GlobalUnlock ret
 kernel32!HeapCompact                      2 stdcall bl_k32_HeapCompact ret
 kernel32!HeapValidate                     3 stdcall bl_k32_HeapValidate ret
-kernel32!HeapWalk                         0 stdcall -
+kernel32!HeapWalk                         2 stdcall bl_no_HeapWalk ret
 kernel32!IsBadCodePtr                     1 stdcall bl_k32_IsBadCodePtr ret
 kernel32!IsBadReadPtr                     2 stdcall bl_k32_IsBadReadPtr ret
 kernel32!IsProcessorFeaturePresent        1 stdcall bl_k32_IsProcessorFeaturePresent ret
@@ -259,20 +260,20 @@ kernel32!LoadLibraryExA                   3 stdcall bl_k32_LoadLibraryExA ret
 kernel32!LocalAlloc                       2 stdcall bl_k32_LocalAlloc ret
 kernel32!LocalFileTimeToFileTime          2 stdcall bl_k32_LocalFileTimeToFileTime ret
 kernel32!LocalFree                        1 stdcall bl_k32_LocalFree ret
-kernel32!LockFile                         0 stdcall -
+kernel32!LockFile                         5 stdcall bl_no_LockFile ret
 kernel32!MapViewOfFile                   5 stdcall bl_k32_MapViewOfFile ret
 kernel32!MoveFileW                       2 stdcall bl_k32_MoveFileW ret
-kernel32!OpenFile                         0 stdcall -
-kernel32!PeekConsoleInputA                0 stdcall -
+kernel32!OpenFile                         3 stdcall bl_no_OpenFile ret
+kernel32!PeekConsoleInputA                4 stdcall bl_no_PeekConsoleInputA ret
 kernel32!PeekNamedPipe                    6 stdcall bl_k32_PeekNamedPipe ret
-kernel32!ReadConsoleA                     0 stdcall -
+kernel32!ReadConsoleA                     5 stdcall bl_no_ReadConsoleA ret
 kernel32!ReadConsoleOutputCharacterA     5 stdcall bl_k32_ReadConsoleOutputCharacterA ret
 kernel32!ReleaseMutex                     1 stdcall bl_k32_ReleaseMutex ret
 kernel32!ReleaseSemaphore                 3 stdcall bl_k32_ReleaseSemaphore ret
 kernel32!RemoveDirectoryA                 1 stdcall bl_k32_RemoveDirectoryA ret
 kernel32!RemoveDirectoryW                1 stdcall bl_k32_RemoveDirectoryW ret
 kernel32!ResetEvent                       1 stdcall bl_k32_ResetEvent ret
-kernel32!SetConsoleMode                   0 stdcall -
+kernel32!SetConsoleMode                   2 stdcall bl_no_SetConsoleMode ret
 kernel32!SetConsoleScreenBufferSize      2 stdcall bl_k32_SetConsoleScreenBufferSize ret
 kernel32!SetConsoleWindowInfo            3 stdcall bl_k32_SetConsoleWindowInfo ret
 kernel32!SetCurrentDirectoryW            1 stdcall bl_k32_SetCurrentDirectoryW ret
@@ -280,39 +281,39 @@ kernel32!SetEnvironmentVariableW         2 stdcall bl_k32_SetEnvironmentVariable
 kernel32!SetErrorMode                     1 stdcall bl_k32_SetErrorMode ret
 kernel32!SetFileAttributesA               2 stdcall bl_k32_SetFileAttributesA ret
 kernel32!SetFileAttributesW              2 stdcall bl_k32_SetFileAttributesW ret
-kernel32!SetFileTime                      0 stdcall -
-kernel32!SetLocalTime                     0 stdcall -
+kernel32!SetFileTime                      4 stdcall bl_no_SetFileTime ret
+kernel32!SetLocalTime                     1 stdcall bl_no_SetLocalTime ret
 kernel32!SetThreadPriority                2 stdcall bl_k32_SetThreadPriority ret
 kernel32!SetUnhandledExceptionFilter      1 stdcall bl_k32_SetUnhandledExceptionFilter ret
-kernel32!SuspendThread                    0 stdcall -
+kernel32!SuspendThread                    1 stdcall bl_no_SuspendThread ret
 kernel32!SystemTimeToFileTime             2 stdcall bl_k32_SystemTimeToFileTime ret
 kernel32!TerminateThread                 2 stdcall bl_k32_TerminateThread ret
-kernel32!UnlockFile                       0 stdcall -
+kernel32!UnlockFile                       5 stdcall bl_no_UnlockFile ret
 kernel32!UnmapViewOfFile                 1 stdcall bl_k32_UnmapViewOfFile ret
 kernel32!VirtualProtect                   4 stdcall bl_k32_VirtualProtect ret
 kernel32!VirtualQuery                     3 stdcall bl_k32_VirtualQuery ret
 kernel32!WaitForMultipleObjects           4 stdcall bl_k32_WaitForMultipleObjects ret
-kernel32!WriteConsoleA                    0 stdcall -
+kernel32!WriteConsoleA                    5 stdcall bl_no_WriteConsoleA ret
 kernel32!WriteConsoleInputA              4 stdcall bl_k32_WriteConsoleInputA ret
 kernel32!lstrcatA                         2 stdcall bl_k32_lstrcatA ret
 kernel32!lstrcpyA                         2 stdcall bl_k32_lstrcpyA ret
 kernel32!lstrlenW                         1 stdcall bl_k32_lstrlenW ret
-loader!StackWalk64                      0 stdcall -
-loader!SymFromAddr                      0 stdcall -
-loader!SymFunctionTableAccess64         0 stdcall -
-loader!SymGetLineFromAddr64             0 stdcall -
-loader!SymGetModuleBase64               0 stdcall -
-loader!SymGetModuleInfo64               0 stdcall -
+loader!StackWalk64                      9 stdcall bl_no_StackWalk64 ret
+loader!SymFromAddr                      5 stdcall bl_no_SymFromAddr ret
+loader!SymFunctionTableAccess64         3 stdcall bl_no_SymFunctionTableAccess64 ret
+loader!SymGetLineFromAddr64             5 stdcall bl_no_SymGetLineFromAddr64 ret
+loader!SymGetModuleBase64               3 stdcall bl_no_SymGetModuleBase64 ret
+loader!SymGetModuleInfo64               4 stdcall bl_no_SymGetModuleInfo64 ret
 loader!SymGetSearchPath                 3 stdcall bl_dbg_SymGetSearchPath ret
 loader!SymInitialize                    3 stdcall bl_dbg_SymInitialize ret
 loader!SymSetOptions                    1 stdcall bl_dbg_SymSetOptions ret
 loader!SymSetSearchPath                 2 stdcall bl_dbg_SymSetSearchPath ret
-ole32!CoCreateInstance                 0 stdcall -
+ole32!CoCreateInstance                 5 stdcall bl_no_CoCreateInstance ret
 ole32!CoInitialize                     1 stdcall bl_ole_CoInitialize ret
 ole32!OleInitialize                    1 stdcall bl_ole_OleInitialize ret
-ole32!RegisterDragDrop                 0 stdcall -
-ole32!ReleaseStgMedium                 0 stdcall -
-ole32!RevokeDragDrop                   0 stdcall -
+ole32!RegisterDragDrop                 2 stdcall bl_no_RegisterDragDrop ret
+ole32!ReleaseStgMedium                 1 stdcall bl_no_ReleaseStgMedium
+ole32!RevokeDragDrop                   1 stdcall bl_no_RevokeDragDrop ret
 oleaut32!oleaut32_ord12                   0 stdcall -
 oleaut32!oleaut32_ord2                    0 stdcall -
 oleaut32!oleaut32_ord200                  0 stdcall -
@@ -321,9 +322,9 @@ oleaut32!oleaut32_ord202                  0 stdcall -
 oleaut32!oleaut32_ord6                    0 stdcall -
 oleaut32!oleaut32_ord8                    0 stdcall -
 oleaut32!oleaut32_ord9                    0 stdcall -
-shell32!DragQueryFileA                   0 stdcall -
-shell32!ShellExecuteA                    0 stdcall -
-shell32!Shell_NotifyIconA                0 stdcall -
+shell32!DragQueryFileA                   4 stdcall bl_no_DragQueryFileA ret
+shell32!ShellExecuteA                    6 stdcall bl_shell_ShellExecuteA ret
+shell32!Shell_NotifyIconA                2 stdcall bl_no_Shell_NotifyIconA ret
 shlwapi!PathRemoveFileSpecA              1 stdcall bl_shlw_PathRemoveFileSpecA ret
 user32!AdjustWindowRectEx               4 stdcall bl_u32_AdjustWindowRectEx ret
 user32!BeginPaint                       2 stdcall bl_u32_BeginPaint ret
@@ -406,7 +407,7 @@ winmm!auxSetVolume                     2 stdcall bl_mm_auxSetVolume ret
 winmm!joyGetDevCapsA                   3 stdcall bl_mm_joyGetDevCapsA ret
 winmm!joyGetNumDevs                    0 stdcall bl_mm_joyGetNumDevs ret
 winmm!joyGetPosEx                      2 stdcall bl_mm_joyGetPosEx ret
-winmm!mciSendCommandA                  0 stdcall -
+winmm!mciSendCommandA                  4 stdcall bl_no_mciSendCommandA ret
 winmm!midiOutClose                     1 stdcall bl_mm_midiOutClose ret
 winmm!midiOutLongMsg                   3 stdcall bl_mm_midiOutLongMsg ret
 winmm!midiOutOpen                      5 stdcall bl_mm_midiOutOpen ret

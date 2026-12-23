@@ -21,7 +21,8 @@
 //   BL_DRAW_STATS=n[+k]      log the draws of frame n (and the k-1 frames after it)
 //   BL_DRAW_DUMP=n[,m...]    log the vertices, constants and shaders of draws n, m...; with "p<count>[:k]",
 //                            of the k-th (default first) draw in frame BL_DRAW_STATS with that many primitives
-//                            (with BL_DUMP_DIR, its 32-bit textures are also written as PNGs); with
+//                            (with BL_DUMP_DIR, its 32-bit textures are also written as PNGs, and an indexed
+//                            draw's stream-0 vertices and indices as draw_<n>_mesh.bin); with
 //                            "lightmap", of the first draw in that frame reading a lightmap page unsmoothed
 //   BL_TEX_STATS=1           with BL_DRAW_STATS, log the mean brightness of each 32-bit texture drawn
 //   BL_SHADOW_SHOW=1         draw shadow receivers opaque instead of darkening
@@ -93,16 +94,17 @@
 //                            BL_PROP_SHADOWS_NEAR (world units, 12), BL_PROP_SHADOWS_SOFT (the lights'
 //                            radius in world units, for the shadows' soft edges, 6);
 //                            BL_SHADOWS_AB=n turns the setting over every n frames (comparisons)
-//   BL_TAA_JITTER=n          the temporal anti-aliasing's offset (pixels, default 0.5; see the TAA
-//                            section), negative flips it for MetalFX
-//   BL_UPSCALER=u            the temporal scaler (the TAA section), over the Visual tab's
+//   BL_TAA_JITTER=n          the temporal anti-aliasing's offset (pixels, default 0.5 with MetalFX
+//                            at native, 1 upscaling or with None; see the TAA section), negative flips it
+//   BL_UPSCALER=u            the temporal scaler (the TAA section), over the Video tab's
 //                            drop-down: metalfx (the default), fsr4 (AMD FSR 4, built into
-//                            the game when third_party/fsr4metal is there)
-//                            or none (MetalFX's anti-aliasing at the window's own size, whatever
-//                            BL_UPSCALER_QUALITY says);
+//                            the game when third_party/fsr4metal is there), mtsr (MTSR, built
+//                            in when ../MTSR is there)
+//                            or none (AMD FSR 3's anti-aliasing at the window's own size,
+//                            fsr3_native.inc, whatever BL_UPSCALER_QUALITY says);
 //                            BL_FSR4_SHARPNESS (0..1, default 0.8) its own sharpening (RCAS)
 //   BL_UPSCALER_QUALITY=q    the world view's resolution, which the scaler brings up to the
-//                            window's, over the Visual tab's drop-down: native (the window's own,
+//                            window's, over the Video tab's drop-down: native (the window's own,
 //                            the default), quality (67%), balanced (59%), performance (50%) or
 //                            ultra (33%)
 //   BL_SHARPEN=0|1           sharpening of the world view after the anti-aliasing (taa_resolve), over
@@ -121,8 +123,8 @@
 //   BL_GPU_STATS=1          log the mean GPU time per frame every 100 frames (2: also per pass)
 //   BL_PROP_TESS=0|1         props split and rounded like characters (BL_TESS per edge; default off)
 //   BL_LIGHTMAP_SMOOTH=0|1   the map's baked light read smoothly (see the lightmaps section; default on)
-//   BL_REBAKE=0|1            the map's lighting baked again on the GPU (see "the lighting rebake in the game"), over
-//                            the options' check box (on until unticked); BL_BAKE_CACHE=0 bakes without the cache
+//   BL_REBAKE=0|1            the map's lighting baked again ahead of time (see "the lighting rebake in the game"), over
+//                            the options' check box (on until unticked); maps with no bake shipped keep their own
 //   BL_BLOOM=0|1|show        bright lights glow (see the bloom section), over the options' check box
 //                            (on until unticked); BL_BLOOM_STRENGTH (default 0.35), BL_BLOOM_THRESHOLD (0.6)
 //   BL_EXPOSURE=0|1|show     eye adaptation: the view brightens in the dark and dims in bright places
@@ -132,10 +134,12 @@
 //   BL_SSIL=0|1|show|albedo  bounced light (see the bounced light section), over the options' check
 //                            box (on until unticked); albedo shows the surfaces' colour; BL_SSIL_RADIUS (world units, default 384),
 //                            BL_SSIL_STRENGTH (default 3), BL_SSIL_BLUR (filter passes, default 4)
-//   BL_GI=0|1                global illumination: characters' and props' light from around them
-//                            (see the light probes section), over the options' check box (on
-//                            until unticked); BL_GI_MIX (0..1, default 1) how much of the game's
-//                            own; BL_GI_LOG=n logs the first n changed draws
+//   BL_GI=0|1|show           global illumination, over the options' check box (on until
+//                            unticked): light thrown from everything on screen onto everything
+//                            near it (see the screen-space global illumination section; "show":
+//                            that light alone, on grey); BL_GI_STRENGTH (default 4), BL_GI_AMBIENT
+//                            (the game's flat light kept, default 0.3) and BL_GI_GLOW (what glows
+//                            gives off its colour times this, default 48)
 //   BL_LIGHTMAP_SMOOTH_AT=n  debugging: only from frame n (before and after in one run)
 //   BL_UPSCALE=0            the game's own colour textures: no upscales (characters, build/hires)
 //   BL_REMODEL=0            the game's own prop models: no remodels (build/remodels)
@@ -159,16 +163,22 @@
 
 #include "bl_bsp.h"
 #include "bl_props.h"
-#import "gi_probes.h"
 #import "lm_bake.h"
 #import "tex_detail.h"
 #import "tex_hires.h"
 #import "movie_hires.h"
 #include <mach-o/dyld.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
 #include "char_remodel.h"
 #include "prop_remodel.h"
 #include "prop_smooth.h"
+#include "ue_scene.h"
 #include "bl_cocoa.h"
+#include "bl_input.h"
 #include "bl_win32.h"
 #include "d3d9_shader.h"
 #include "d3d9_state.h"
@@ -182,6 +192,7 @@ static int env_detail = -1;  // see detail_bind
 static float env_detail_strength = 1.0f, env_shine = 4.0f, env_charlight = 1.0f, env_charlight_min = 0.8f;
 static int env_hair_u;  // BL_HAIR_U=1: hair strands run along the textures' u, not v
 static float env_hair_fade = 1.0f;  // BL_HAIR_FADE: hair's soft edge, world units (0 off)
+static int env_hair_sim = 1;        // BL_HAIR_SIM: strand hair's physics (hair_sim.inc; 0 as animated)
 static float env_hair_soft = 0.75f;   // BL_HAIR_SOFT: hair drawn solid above this alpha, blended below (0 off)
 static float env_hair_strands = 1.0f; // BL_HAIR_STRANDS: strength of hair's strand pattern
 static float env_hair_root = 1.0f;    // BL_HAIR_ROOT: hair darker where it lies on the head
@@ -215,11 +226,11 @@ static int env_rebake;               // BL_REBAKE: the lighting baked again (the
 static long env_lightmap_at;         // BL_LIGHTMAP_SMOOTH_AT
 static int env_bloom, env_bloom_show, env_exposure, env_exposure_show;  // BL_BLOOM, BL_EXPOSURE (the effects table)
 static long env_bloom_at;  // BL_BLOOM_AT
-static int env_ssil, env_ssil_show, env_ssil_blur = 4;  // BL_SSIL (the effects table), BL_SSIL_BLUR
-static int env_gi, env_gi_log;  // BL_GI (the effects table), BL_GI_LOG
-static const struct bl_gi *gi_frame;  // the open map's probes this frame, NULL none (yet)
-static float env_gi_mix = 1;    // BL_GI_MIX
-static float env_ssil_radius = 384, env_ssil_strength = 3;
+static int env_ssil, env_ssil_show, env_ssil_blur = 5;  // BL_SSIL (the effects table), BL_SSIL_BLUR
+static int env_gi;               // BL_GI (the effects table)
+static int env_gi_show;          // BL_GI=show: the screen-space global illumination alone (gi_run)
+static float env_gi_strength = 4.0f, env_gi_ambient = 0.3f, env_gi_glow = 48.0f;  // BL_GI_STRENGTH, _AMBIENT, _GLOW
+static float env_ssil_radius = 2000, env_ssil_strength = 3;
 static float env_bloom_strength = 0.35f, env_bloom_threshold = 0.6f, env_exposure_lo = 0.8f, env_exposure_hi = 1.3f;
 static float env_glare_strength = 0.8f, env_glare_threshold = 1.0f;  // BL_GLARE_STRENGTH, BL_GLARE_THRESHOLD
 static int env_upscale_off;  // BL_UPSCALE=0: the game's own colour textures (characters, tex_hires.h)
@@ -228,7 +239,11 @@ static int env_sss_eyes = 1;  // BL_SSS_EYES=0: no eye highlights
 static int enc_info;                       // and whether it draws reflection info (info_texture)
 static int enc_albedo;                     // and the surfaces' own colour (albedo_texture)
 static int enc_surface;                    // and the surfaces' facing and roughness (surface_texture)
+static int enc_disp;                       // and how far they stand out (disp_texture)
+static int enc_reactive;                   // and FSR 3's reactive mask (reactive_texture)
+#define REACTIVE_FORMAT MTLPixelFormatR8Unorm
 #define SURFACE_FORMAT MTLPixelFormatRGBA16Float
+#define DISP_FORMAT MTLPixelFormatRGBA16Float
 #define INFO_FORMAT MTLPixelFormatRGBA16Float
 #define ALBEDO_FORMAT MTLPixelFormatRGBA8Unorm
 static CAMetalLayer *layer;
@@ -241,12 +256,14 @@ static uint32_t clear_stencil;
 static int clear_has_depth, clear_has_stencil;
 
 static uint32_t resized_w, resized_h;  // back buffer size (resize comes before init)
-// The device's own surfaces (back buffer, depth) are drawn at the game's resolution, and
-// macOS scales the window's picture to the screen. The world view is drawn at the
-// resolution (view_w, view_h: one applied live from the Video tab, bl_render_live_mode, 0
-// for the game's own) and brought up to the back buffer. The next ones are taken up
-// between frames.
+// The device's own surfaces (back buffer, depth) and the window's picture are the
+// resolution, and macOS scales that picture to the screen. That is the game's own, or one
+// applied live from the Video tab (view_w, view_h, bl_render_live_mode; 0 for the game's
+// own): then the back buffer and its depth (out_bb, out_ds) are textures of that size and
+// the game's draws, laid out for its own size, are scaled to them (set_viewport). The next
+// ones are taken up between frames.
 static uint32_t view_w, view_h, view_next_w, view_next_h;
+static struct obj *out_bb, *out_ds;
 void bl_render_output_size(uint32_t *width, uint32_t *height);
 static unsigned long frames, draws, frame_draws;
 static long max_frames = -1;
@@ -255,7 +272,7 @@ static long draw_stats_frame, draw_stats_count = 1;
 // Debug switches read once at start-up: getenv() per draw showed up in profiles.
 static const char *env_draw_dump, *env_dump_dir;
 static int env_tex_stats, env_shadow_show;
-static double fps_max;  // frame cap with a window (BL_FPS_MAX, default 60; 0 = none)
+static double fps_max;  // frame cap with a window or BL_UE_PLAY (BL_FPS_MAX, default 60; 0 = none)
 static int env_pacing, env_pacing_stats;  // BL_PACING (default on), BL_PACING_STATS
 // BL_HITCH=ms: log frames that take longer (default 1000), with the time spent this frame
 // loading upscaled and PBR textures and character normal maps, copying the game's textures
@@ -296,11 +313,18 @@ static struct { float alpha, beta, p00, p11; } view_proj;
 // The camera of that projection: rows giving view x (right), y (up) and depth from a world
 // position (dot with xyz, plus w).
 static float view_rows[3][4];
+static unsigned long view_lights_frame = ~0ul;  // the frame view_lights last ran for; note_projection resets it
 static id<MTLTexture> ao_result;  // waiting to be multiplied in at the next pass on the back buffer
 static int post_result;           // reflections, fog, skin or tone mapping waiting for that pass too
 static void ao_apply(BLRender *e, id<MTLTexture> color, int has_depth);
 static void post_apply(BLRender *e, id<MTLTexture> color, int has_depth);
 static id<MTLTexture> ao_texture(int i, MTLPixelFormat pf, NSUInteger w, NSUInteger h);
+static int rc_on(void);
+static int lamps_wanted(void);
+static int planar_now, planar_draw_ok;  // planar reflections test (planar_test.inc)
+static void planar_run(struct obj *bb, id<MTLTexture> color), planar_drop(void);
+static id<MTLTexture> planar_apply(id<MTLTexture> ssr, id<MTLTexture> aux, id<MTLTexture> depth, id<MTLTexture> info);
+static int rtr_wanted(void);
 
 // Temporal anti-aliasing (the TAA section): the world view's offset this frame, in pixels
 // (y down), and whether post_run left motion vectors for the next pass on the back buffer.
@@ -326,17 +350,17 @@ static int world_low;
 // size): the temporal scaler is left out for it, rather than made again for that size and
 // once more for the next frame's, which took seconds (FSR 4's far longer) after every menu.
 static int world_after_menu;
-// The upscaler and its quality, chosen with the Visual tab's dropdowns (bl_vgui.c) and
-// saved in the registry like the effects; BL_UPSCALER (metalfx, fsr4) and
+// The upscaler and its quality, chosen with the Video tab's dropdowns (bl_vgui.c) and
+// saved in the registry like the effects; BL_UPSCALER (metalfx, fsr4, none, mtsr) and
 // BL_UPSCALER_QUALITY (native, quality, balanced, performance, ultra), when set, win at
-// start. FSR 4 is AMD's (FSR4Metal, built into the game: fsr4_try). None is MetalFX
-// at the resolution itself, for its anti-aliasing alone, its picture then stretched to the
-// window (taa_resolve); the quality is kept for when an upscaler is chosen again.
-enum { UPSCALER_METALFX, UPSCALER_FSR4, UPSCALER_NONE };
+// start. FSR 4 is AMD's (FSR4Metal, built into the game: fsr4_try), MTSR likewise (mtsr_setup). None is AMD's FSR 3
+// at the resolution itself, for its anti-aliasing alone (fsr3_native.inc), its picture then
+// stretched to the window (taa_resolve); the quality is kept for when an upscaler is chosen again.
+enum { UPSCALER_METALFX, UPSCALER_FSR4, UPSCALER_NONE, UPSCALER_MTSR };  // saved by number: add at the end
 static int upscaler, upscaler_quality;
 // A change from the options menu, taken up between frames (d3d_render_present).
 static int upscaler_next = -1, quality_next = -1;
-static const char *const upscaler_names[] = {"metalfx", "fsr4", "none"};
+static const char *const upscaler_names[] = {"metalfx", "fsr4", "none", "mtsr"};
 static const char *const quality_names[] = {"native", "quality", "balanced", "performance", "ultra"};
 static const float quality_res[] = {1, 1 / 1.5f, 1 / 1.7f, 0.5f, 1 / 3.0f};
 #define WORLD_RES (upscaler == UPSCALER_NONE ? 1 : quality_res[upscaler_quality])
@@ -346,20 +370,24 @@ static const float quality_res[] = {1, 1 / 1.5f, 1 / 1.7f, 0.5f, 1 / 3.0f};
 #define FSR4_MAX_H 2160
 static void upscaler_settings(void);
 static int fsr4_try(char *why, size_t n);
+extern id bl_mtsr_create(id<MTLDevice>, id<MTL4Compiler>, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, char *, size_t)
+    __attribute__((weak_import));  // mtsr_glue.mm, in the game when ../MTSR is there
 
 static struct obj *world_bb, *world_ds;
 static id<MTLTexture> world_color, world_depth;
+static int world_color_blank;  // world_color is new: its first pass clears it (see pass)
 static id<MTLTexture> target_full(struct obj *o);
 static void world_up(struct d3d_state *s, MTL4RenderPassDescriptor *d);
 static int dof_now;  // post_run: the depth of field is due at the next pass on the back buffer
 static void dof_run(id<MTLTexture> color, id<MTLTexture> depth, MTL4RenderPassDescriptor *d);
 static void dof_step(void);
-static int mblur_now;  // likewise for the motion blur
-static void mblur_run(id<MTLTexture> color, id<MTLTexture> depth, MTL4RenderPassDescriptor *d);
+static int mblur_now;  // post_run: the motion blur is due after the temporal scaler (taa_resolve)
+static void mblur_run(id<MTLTexture> color, id<MTLTexture> depth);
 static void mblur_step(void);
 static void rain_draw_held(void);
 @class BLRainDraw;
 static BLRainDraw *rain_now;  // the held rain draw render_draw is drawing again
+static NSMutableArray<BLRainDraw *> *rain_held;
 static id<MTLTexture> rain_sheet_hires(struct obj *sheet);
 #define RAIN_SIGMA 0.15f  // the drop's bell across its quad, of the quad's width
 
@@ -371,10 +399,12 @@ enum { BL_EFFECT_AO, BL_EFFECT_SSR, BL_EFFECT_HDR, BL_EFFECT_FOG, BL_EFFECT_SSS,
        BL_EFFECT_BLOOM, BL_EFFECT_EXPOSURE, BL_EFFECT_SSIL, BL_EFFECT_GI, BL_EFFECT_ROUND, BL_EFFECT_SHARPEN,
        BL_EFFECT_SKIN_DETAIL, BL_EFFECT_COMPASS, BL_EFFECT_WET, BL_EFFECT_GLARE, BL_EFFECT_DOF,
        BL_EFFECT_MBLUR, BL_EFFECT_MIST, BL_EFFECT_FRAMEGEN, BL_EFFECT_METALHUD, BL_EFFECT_REBAKE,
-       BL_EFFECT_FULLTEX, BL_EFFECTS };
+       BL_EFFECT_FULLTEX, BL_EFFECT_SURFDEPTH, BL_EFFECT_RTSHADOWS, BL_EFFECT_RTREFL, BL_EFFECTS };
 static int env_mblur;    // motion blur (mblur_run)
 static int env_dof;      // depth of field (dof_run)
 static int env_shadows;  // the shadows section's switch
+static int env_lamps, env_lamps_show;  // the shadows' Raytraced choice: the live lamps (lamps_wanted)
+static int env_rtrefl;   // "Raytraced Reflections": the reflections traced (rtr_wanted)
 static int env_compass;  // the quest compass (compass_overlay)
 static int env_wet;      // wet surfaces where it rains (the rain effects section)
 static int env_glare;    // the lamps' glare (the bloom section, glare_run)
@@ -382,6 +412,8 @@ static int env_mist;     // the night mist outdoors (mist_prepare, fog_at)
 static int env_framegen; // frame generation (fg_note, fg_between)
 static int env_fulltex;  // upscaled textures at full size (bl_hires_full_size, tex_hires.m)
 static int env_metal_hud; // Apple's Metal performance HUD over the window (ensure_device)
+static int env_ssdm;     // the surface depth (bevel_run, the walls' mortar)
+static int ssdm_on(void);
 static unsigned long wet_rain_frame = ~0ul;  // the last frame the rain was drawn in
 static int wet_on(void);
 static void wet_note_map(const char *host_path);
@@ -414,7 +446,7 @@ static const struct { const char *env, *value; int *on, *show, def; } effects[BL
     {"BL_BLOOM", "Bloom", &env_bloom, &env_bloom_show, 1},
     {"BL_EXPOSURE", "EyeAdaptation", &env_exposure, &env_exposure_show, 1},
     {"BL_SSIL", "BouncedLight", &env_ssil, &env_ssil_show, 1},
-    {"BL_GI", "GlobalIllumination", &env_gi, NULL, 1},
+    {"BL_GI", "GlobalIllumination", &env_gi, &env_gi_show, 1},
     {"BL_ROUND", "SmoothCharacters", &env_round, NULL, 1},
     {"BL_SHARPEN", "SharpenAfterAA", &env_sharpen, NULL, 1},
     {"BL_SKIN_DETAIL", "SkinDetail", &env_skin_detail, NULL, 1},
@@ -429,8 +461,15 @@ static const struct { const char *env, *value; int *on, *show, def; } effects[BL
     {"BL_REBAKE", "RebakedLighting", &env_rebake, NULL, 1},
     // Its default is the Mac's memory (effect_settings): off with 8 GB.
     {"BL_FULL_TEXTURES", "FullSizeTextures", &env_fulltex, NULL, 1},
+    {"BL_SURFACE_DEPTH", "SurfaceDepth", &env_ssdm, NULL, 1},
+    // The Shadows drop-down's "Raytraced" (bl_vgui.c), which also turns BL_SHADOWS on.
+    {"BL_LIVE_LAMPS", "RaytracedShadows", &env_lamps, &env_lamps_show},
+    {"BL_RT_REFLECTIONS", "RaytracedReflections", &env_rtrefl, NULL},
 };
 static int effects_loaded;
+// Reflections on: the options' "Reflections" (screen space) or "Raytraced Reflections"
+// (traced, standing alone: it needs no other box).
+static int ssr_on(void) { return env_ssr || env_rtrefl; }
 static int builds_background;  // shader variants and pipelines built in the background (shader_function)
 void bl_vgui_poll(void);
 
@@ -483,14 +522,14 @@ static void upscaler_settings(void)
     static int loaded;
     if (loaded) return;
     loaded = 1;
-    upscaler = upscaler_pick("BL_UPSCALER", upscaler_names, 3,
-                             (int)bl_reg_get_dword(EFFECT_KEY, UPSCALER_KEY_VALUE, UPSCALER_METALFX) % 3);
+    upscaler = upscaler_pick("BL_UPSCALER", upscaler_names, 4,
+                             (int)bl_reg_get_dword(EFFECT_KEY, UPSCALER_KEY_VALUE, UPSCALER_METALFX) % 4);
     upscaler_quality = upscaler_pick("BL_UPSCALER_QUALITY", quality_names, 5,
                                      (int)bl_reg_get_dword(EFFECT_KEY, QUALITY_KEY_VALUE, 0) % 5);
     world_res = WORLD_RES;
 }
 
-// For bl_vgui.c: `which` 0 the upscaler (0 MetalFX, 1 FSR 4, 2 none), 1 the quality (0
+// For bl_vgui.c: `which` 0 the upscaler (0 MetalFX, 1 FSR 4, 2 none, 3 MTSR), 1 the quality (0
 // native .. 4 ultra performance); a choice not yet taken up counts.
 int bl_upscaler_get(int which)
 {
@@ -498,22 +537,39 @@ int bl_upscaler_get(int which)
     return which ? (quality_next >= 0 ? quality_next : upscaler_quality) : upscaler_next >= 0 ? upscaler_next : upscaler;
 }
 
-// Returns 0 when the choice is refused: FSR 4 that can't load here, or a window bigger
+// Returns 0 when the choice is refused: FSR 4 or MTSR not in this game, FSR 4 that can't load here, or a window bigger
 // than it can make. Nothing is saved then, so a bad pick can't stop every later start.
+static const char *upscaler_why;  // for the player: why the last choice was refused
+const char *bl_upscaler_refused(void) { return upscaler_why; }
+#define FSR4_TOO_LARGE "FSR 4 cannot draw more than 3840 x 2160. Choose a smaller resolution first."
+
+// Whether the upscaler chosen can make a picture of this size (the Video tab's resolutions).
+int bl_upscaler_fits(uint32_t width, uint32_t height)
+{
+    return bl_upscaler_get(0) != UPSCALER_FSR4 || (width <= FSR4_MAX_W && height <= FSR4_MAX_H);
+}
+
 int bl_upscaler_set(int which, int value)
 {
+    upscaler_why = NULL;
     upscaler_settings();
     if (which) {
         if (value < 0 || value > 4) return 0;
         quality_next = value;
         bl_reg_set_dword(EFFECT_KEY, QUALITY_KEY_VALUE, (uint32_t)value);
     } else {
-        if (value < 0 || value > 2) return 0;
+        if (value < 0 || value > 3) return 0;
+        if (value == UPSCALER_MTSR && !bl_mtsr_create) {
+            fprintf(stderr, "[metal] upscaling: MTSR not chosen: this game was built without it (no ../MTSR)\n");
+            upscaler_why = "MTSR is not part of this build of the game.";
+            return 0;
+        }
         if (value == UPSCALER_FSR4) {
             char why[1400] = "";
             CGSize size = layer.drawableSize;
+            upscaler_why = "FSR 4 cannot start on this Mac. The Terminal shows the reason.";
             if (size.width > FSR4_MAX_W || size.height > FSR4_MAX_H)
-                snprintf(why, sizeof why, "the window is %.0fx%.0f, more than the %dx%d it can make", size.width,
+                upscaler_why = FSR4_TOO_LARGE, snprintf(why, sizeof why, "the window is %.0fx%.0f, more than the %dx%d it can make", size.width,
                          size.height, FSR4_MAX_W, FSR4_MAX_H);
             else
                 fsr4_try(why, sizeof why);
@@ -521,11 +577,12 @@ int bl_upscaler_set(int which, int value)
                 fprintf(stderr, "[metal] upscaling: FSR 4 not chosen: %s\n", why);
                 return 0;
             }
+            upscaler_why = NULL;
         }
         upscaler_next = value;
         bl_reg_set_dword(EFFECT_KEY, UPSCALER_KEY_VALUE, (uint32_t)value);
     }
-    static const char *const shown[] = {"MetalFX", "FSR 4", "none (MetalFX at full size)"};
+    static const char *const shown[] = {"MetalFX", "FSR 4", "none (FSR 3 at full size)", "MTSR"};
     fprintf(stderr, "[metal] upscaling: %s, %s\n", shown[upscaler_next >= 0 ? upscaler_next : upscaler],
             quality_names[quality_next >= 0 ? quality_next : upscaler_quality]);
     return 1;
@@ -543,11 +600,21 @@ static id<MTL4CommandAllocator> allocators[FRAMES_IN_FLIGHT];  // command_buffer
 static int frame_slot;
 static NSUInteger chunk_index, chunk_used;
 
+static __unsafe_unretained id<MTLBuffer> chunk_buf;  // chunks[frame_slot][chunk_index], nil after a new frame
+static uint8_t *chunk_base;
+static NSUInteger chunk_len;
+
 // Copies n bytes into this frame's upload space (aligned); returns buffer and offset.
 static id<MTLBuffer> upload(const void *data, NSUInteger n, NSUInteger *offset)
 {
-    NSMutableArray<id<MTLBuffer>> *list = chunks[frame_slot];
     chunk_used = (chunk_used + 255) & ~(NSUInteger)255;
+    if (chunk_buf && chunk_used + n <= chunk_len) {  // most calls: room in the chunk in use
+        if (data) memcpy(chunk_base + chunk_used, data, n);
+        *offset = chunk_used;
+        chunk_used += n;
+        return chunk_buf;
+    }
+    NSMutableArray<id<MTLBuffer>> *list = chunks[frame_slot];
     if (chunk_index >= list.count || chunk_used + n > list[chunk_index].length) {
         if (chunk_index < list.count && chunk_used) chunk_index++;
         while (chunk_index < list.count && list[chunk_index].length < n) chunk_index++;
@@ -556,7 +623,8 @@ static id<MTLBuffer> upload(const void *data, NSUInteger n, NSUInteger *offset)
         chunk_used = 0;
     }
     id<MTLBuffer> b = list[chunk_index];
-    if (data) memcpy((uint8_t *)b.contents + chunk_used, data, n);
+    chunk_buf = b, chunk_base = b.contents, chunk_len = b.length;
+    if (data) memcpy(chunk_base + chunk_used, data, n);
     *offset = chunk_used;
     chunk_used += n;
     return b;
@@ -701,10 +769,15 @@ static void upload_level(id<MTLTexture> t, struct texfmt tf, struct obj *s, NSUI
     s->dirty = 0;
 }
 
+static int material_wet(const char *name);
+
 // How much a material the game drew without a reflection cubemap reflects, by its name's
 // folder (the game's material types): the share of the screen-space reflections its
 // surfaces get head on (more at grazing angles, BL_SSR_FRESNEL). Wood (varnished panels
-// and floors) and tile so far; walls and the rest none. BL_GLOSS scales it (0: none).
+// and floors), tile and metal; dry hard ground (streets, pavements, asphalt, concrete:
+// material_wet's 2) a little, so a fire or a lit window shows in it as a soft glow; walls
+// and the rest none. BL_GLOSS scales it (0: none).
+#define DRY_GROUND_GLOSS 0.05f
 static float material_gloss(const char *name)
 {
     static const struct { const char *folder; float gloss; } table[] = {
@@ -717,7 +790,7 @@ static float material_gloss(const char *name)
     if (!name || scale <= 0) return 0;
     for (size_t i = 0; i < sizeof table / sizeof *table; i++)
         if (!strncmp(name, table[i].folder, strlen(table[i].folder))) return table[i].gloss * scale;
-    return 0;
+    return material_wet(name) == 2 ? DRY_GROUND_GLOSS * scale : 0;
 }
 
 // How a material takes the rain (the rain effects section), by its name: 2 for hard ground,
@@ -772,6 +845,9 @@ static int env_pbr = 1;
 static float env_pbr_bump = 1;  // BL_PBR_BUMP: how much the maps' bumps shade the light (0 none)
 static float env_pbr_spec = 1.5f;  // BL_PBR_SPEC: how much the lights shine on them (0 none)
 static float env_pom_depth = 0.015f, env_pom_dist = 1500;  // BL_POM_DEPTH, BL_POM_DIST
+// With the surface depth, how much darker the walls' mortar and other low parts are in any
+// light (as rock's crevices, material_rock).
+static float env_ssdm_cavity = 0.35f;  // BL_SSDM_CAVITY
 
 // PBRify maps by surface (materials/ left off): where each is, those loaded (while in use),
 // and those loaded ahead (pbr_prefetch) until first asked for, with the ones being loaded.
@@ -798,6 +874,7 @@ static float material_metal(const char *name)
 }
 static NSMapTable<NSString *, id<MTLTexture>> *pbr_loaded;
 static NSMutableDictionary<NSString *, id<MTLTexture>> *pbr_ready;
+static NSMutableDictionary<NSString *, NSNumber *> *pbr_ready_at;  // when each was loaded ahead
 static NSMutableSet<NSString *> *pbr_loading;
 static os_unfair_lock pbr_lock = OS_UNFAIR_LOCK_INIT;
 
@@ -807,6 +884,7 @@ static void pbr_paths_load(void)
     pbr_paths = [NSMutableDictionary dictionary];
     pbr_loaded = [NSMapTable strongToWeakObjectsMapTable];
     pbr_ready = [NSMutableDictionary dictionary], pbr_loading = [NSMutableSet set];
+    pbr_ready_at = [NSMutableDictionary dictionary];
     char exe[1024];
     uint32_t n = sizeof exe;
     if (!_NSGetExecutablePath(exe, &n) && strrchr(exe, '/')) {
@@ -854,7 +932,8 @@ static id<MTLTexture> pbr_map_of(const char *name, NSString *suffix)
     for (;;) {
         os_unfair_lock_lock(&pbr_lock);
         id<MTLTexture> t = [pbr_loaded objectForKey:key];
-        if (!t && (t = pbr_ready[key])) [pbr_loaded setObject:t forKey:key], [pbr_ready removeObjectForKey:key];
+        if (!t && (t = pbr_ready[key]))
+            [pbr_loaded setObject:t forKey:key], [pbr_ready removeObjectForKey:key], [pbr_ready_at removeObjectForKey:key];
         int busy = !t && [pbr_loading containsObject:key];
         os_unfair_lock_unlock(&pbr_lock);
         if (t) return t;
@@ -890,7 +969,10 @@ static void pbr_prefetch(uint32_t w, uint32_t h, uint32_t format, const uint8_t 
             id<MTLTexture> t = pbr_load(dev, key, path);
             os_unfair_lock_lock(&pbr_lock);
             [pbr_loading removeObject:key];
-            if (t) pbr_ready[key] = t;
+            double now = CFAbsoluteTimeGetCurrent();
+            for (NSString *k in pbr_ready_at.allKeys)  // loaded ahead for a texture the game never drew
+                if (now - pbr_ready_at[k].doubleValue > 120) [pbr_ready removeObjectForKey:k], [pbr_ready_at removeObjectForKey:k];
+            if (t) pbr_ready[key] = t, pbr_ready_at[key] = @(now);
             os_unfair_lock_unlock(&pbr_lock);
         }
     });
@@ -899,20 +981,28 @@ static void pbr_prefetch(uint32_t w, uint32_t h, uint32_t format, const uint8_t 
 // Textures given up by rewrites (texture_of), with the frame they were given up in, taken
 // again for a texture of the same kind once the GPU is surely done with them: a texture
 // the game rewrites every frame cycles through a few instead of a new one each time.
-#define SPARE_MAX 64
-static struct spare { void *t; unsigned long frame; } spare[SPARE_MAX];
+#define SPARE_MAX 256
+// What a spare must match, read from it once when it is given up rather than from every
+// spare at each take.
+struct spare_kind {
+    NSUInteger w, h, d, mips;
+    MTLTextureType type;
+    MTLPixelFormat pf;
+    MTLTextureUsage usage;
+    MTLStorageMode storage;
+    MTLTextureSwizzleChannels swz;
+};
+static struct spare { void *t; unsigned long frame; struct spare_kind kind; } spare[SPARE_MAX];
 static int nspare;
 
 static id<MTLTexture> spare_take(MTLTextureDescriptor *d)
 {
+    struct spare_kind k;
+    memset(&k, 0, sizeof k);
+    k.w = d.width, k.h = d.height, k.d = d.depth, k.mips = d.mipmapLevelCount, k.type = d.textureType;
+    k.pf = d.pixelFormat, k.usage = d.usage, k.storage = d.storageMode, k.swz = d.swizzle;
     for (int i = 0; i < nspare; i++) {
-        id<MTLTexture> t = (__bridge id<MTLTexture>)spare[i].t;
-        MTLTextureSwizzleChannels a = t.swizzle, b = d.swizzle;
-        if (frames - spare[i].frame <= FRAMES_IN_FLIGHT || t.textureType != d.textureType ||
-            t.pixelFormat != d.pixelFormat || t.width != d.width || t.height != d.height || t.depth != d.depth ||
-            t.mipmapLevelCount != d.mipmapLevelCount || t.usage != d.usage || t.storageMode != d.storageMode ||
-            memcmp(&a, &b, sizeof a))
-            continue;
+        if (frames - spare[i].frame <= FRAMES_IN_FLIGHT || memcmp(&spare[i].kind, &k, sizeof k)) continue;
         void *p = spare[i].t;
         spare[i] = spare[--nspare];
         return (__bridge_transfer id<MTLTexture>)p;
@@ -930,10 +1020,17 @@ static void spare_give(void *t)
         CFRelease(spare[o].t);
         spare[o] = spare[--nspare];
     }
-    spare[nspare++] = (struct spare){t, frames};
+    id<MTLTexture> x = (__bridge id<MTLTexture>)t;
+    struct spare *e = &spare[nspare++];
+    memset(&e->kind, 0, sizeof e->kind);
+    e->kind.w = x.width, e->kind.h = x.height, e->kind.d = x.depth, e->kind.mips = x.mipmapLevelCount;
+    e->kind.type = x.textureType, e->kind.pf = x.pixelFormat, e->kind.usage = x.usage, e->kind.storage = x.storageMode;
+    e->kind.swz = x.swizzle;
+    e->t = t, e->frame = frames;
 }
 
 // The Metal texture of a D3D texture object, created and refreshed from guest memory.
+enum { REWRITES_QUICK = 3, REWRITE_GAP = 8, REWRITE_REST = 600 };
 static id<MTLTexture> texture_of(struct obj *tex)
 {
     if (tex->type == OBJ_SURFACE) return target_texture(tex);
@@ -964,6 +1061,7 @@ static id<MTLTexture> texture_of(struct obj *tex)
         if (!rt)
             for (uint32_t i = 0; i < tex->nsubs; i++) tex->subs[i]->dirty = 1;
     }
+    int top = tex->dirty && !rt && tex->subs[0]->dirty;  // its first level rewritten, not only smaller ones
     if (tex->dirty && !rt && tex->used) {
         // Rewritten after draws used it, which may still be encoded in this frame or running
         // on the GPU: those keep the old texture (it waits among the spares) and the new
@@ -984,7 +1082,6 @@ static id<MTLTexture> texture_of(struct obj *tex)
     }
     if (tex->dirty && !rt) {
         uint32_t faces = tex->type == OBJ_CUBETEXTURE ? 6 : 1;
-        int top = tex->subs[0]->dirty;
         uint64_t tu = hitch_now();
         for (uint32_t f = 0; f < faces; f++)
             for (uint32_t l = 0; l < tex->levels; l++) {
@@ -993,22 +1090,47 @@ static id<MTLTexture> texture_of(struct obj *tex)
             }
         hitch_upload_ns += hitch_now() - tu;
         tex->dirty = 0;
+        // Some textures the game rewrites every few frames without D3DUSAGE_DYNAMIC (images it
+        // draws into on the CPU). After REWRITES_QUICK top-level rewrites each within
+        // REWRITE_GAP frames of the last, one is taken as dynamic: what it holds is no longer
+        // looked for among the files (hashing all of it each time cost the most of a frame's
+        // texture work), and what an earlier fill found is let go, as it shows that no more.
+        // Left alone for REWRITE_REST frames it is a still picture again (below).
+        if (top && tex->type == OBJ_TEXTURE && tex->quick < REWRITES_QUICK) {
+            if (tex->top_frame && frames - tex->top_frame <= REWRITE_GAP) tex->quick++;
+            if (tex->quick == REWRITES_QUICK) {
+                if (tex->hires) CFRelease(tex->hires), tex->hires = NULL;
+                if (tex->pbr) CFRelease(tex->pbr), tex->pbr = NULL;
+                if (tex->pom) CFRelease(tex->pom), tex->pom = NULL;
+                tex->gloss = tex->metal = 0, tex->wet = tex->rock = tex->faces = 0;
+                tex->rain = 0;
+            }
+        }
+        if (top) tex->top_frame = frames;
+    }
+    // Several rewrites in the few frames of a level's load make a still picture look
+    // rewritten as it goes: once it has rested, what it holds is looked for again.
+    if (!rt && tex->quick >= REWRITES_QUICK && frames - tex->top_frame >= REWRITE_REST) tex->quick = 0, top = 1;
+    if (top) {
+        int dyn = (tex->usage & 0x200) || tex->quick >= REWRITES_QUICK;
         // An upscaled texture for what the game put in the top level (not for textures it
-        // rewrites as it goes, D3DUSAGE_DYNAMIC).
+        // rewrites as it goes).
         uint64_t t0 = hitch_now();
-        if (top && tex->type == OBJ_TEXTURE && !(tex->usage & 0x200) && !env_upscale_off) {
+        if (top && tex->type == OBJ_TEXTURE && !dyn && !env_upscale_off) {
             if (tex->hires) CFRelease(tex->hires);
             id<MTLTexture> h = bl_hires_texture(mtl, tex->width, tex->height, tex->format, bl_g2h(tex->subs[0]->mem),
                                                 tex->subs[0]->pitch, tex->serial, tex->fills);
             tex->hires = h ? (__bridge_retained void *)h : NULL;
         }
-        if (top && tex->type == OBJ_TEXTURE && !(tex->usage & 0x200)) {
+        if (top && tex->type == OBJ_TEXTURE && !dyn) {
             const char *name = bl_tex_name(tex->width, tex->height, tex->format, bl_g2h(tex->subs[0]->mem),
                                            tex->subs[0]->pitch);
+            tex->tex_name = name, tex->glow_gen = -1;
             tex->gloss = material_gloss(name);
             tex->metal = material_metal(name);
             tex->wet = material_wet(name);
             tex->rock = material_rock(name);
+            tex->faces = prop_remodel_face_material(name);
             wet_rain_sheet(tex);
             if (tex->pbr) CFRelease(tex->pbr);
             uint64_t t1 = hitch_now();
@@ -1026,13 +1148,13 @@ static id<MTLTexture> texture_of(struct obj *tex)
 }
 
 // The world view's size for a back buffer `full`: world_res of the resolution, but no
-// smaller than the scaler can bring up to `full` (MetalFX's most, 3 times for FSR 4, like
+// smaller than the scaler can bring up to `full` (MetalFX's most, 3 times for FSR 4 and MTSR, like
 // its Ultra Performance), the whole of `full` if that is not smaller. Returns 1 if smaller.
 static int world_size(id<MTLTexture> full, NSUInteger *w, NSUInteger *h)
 {
     static float metalfx_max;
     if (!metalfx_max) metalfx_max = [MTLFXTemporalScalerDescriptor supportedInputContentMaxScaleForDevice:mtl];
-    double most = upscaler == UPSCALER_FSR4 ? 3.0 : metalfx_max > 1 ? metalfx_max : 1;
+    double most = upscaler == UPSCALER_FSR4 || upscaler == UPSCALER_MTSR ? 3.0 : metalfx_max > 1 ? metalfx_max : 1;
     uint32_t vw = view_w ? view_w : resized_w, vh = view_h ? view_h : resized_h;
     *w = (NSUInteger)lround(vw * world_res), *h = (NSUInteger)lround(vh * world_res);
     NSUInteger lw = (NSUInteger)ceil(full.width / most), lh = (NSUInteger)ceil(full.height / most);
@@ -1056,6 +1178,7 @@ static id<MTLTexture> world_texture(struct obj *o, id<MTLTexture> full)
         td.storageMode = MTLStorageModePrivate;
         *t = [mtl newTextureWithDescriptor:td];
         (*t).label = o == world_bb ? @"world view" : @"world view depth";
+        if (o == world_bb) world_color_blank = 1;
         fprintf(stderr, "[metal] upscaling: the world view at %lux%lu, the window %lux%lu\n", (unsigned long)w,
                  (unsigned long)h, (unsigned long)full.width, (unsigned long)full.height);
     }
@@ -1095,6 +1218,7 @@ static id<MTLTexture> target_full(struct obj *o)
         if (deep_color && pf == MTLPixelFormatBGRA8Unorm && owner && owner->type == OBJ_DEVICE)
             pf = MTLPixelFormatRGBA16Float;
         NSUInteger w = o->width * obj_scale(o), h = o->height * obj_scale(o);
+        if (view_w && (o == out_bb || o == out_ds)) w = view_w, h = view_h;  // a resolution changed live
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:w height:h
                                                                                  mipmapped:NO];
         d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
@@ -1133,6 +1257,11 @@ struct element { uint16_t stream, offset; uint8_t type, method, usage, index; };
     // none); vertex, what each oT<n> is made from (d3d_shader_sample_coord, _lightmap_coord).
     int8_t lm_reg[8];
     int lm_known;
+    // The last variants shader_function answered, so most draws skip the look-up in
+    // `variants` (which holds them; nothing is taken out of it).
+    struct d3d_shader_variant recent_v[2];
+    __unsafe_unretained id recent_f[2];
+    int nrecent;
 }
 @end
 @implementation BLShader
@@ -1288,7 +1417,7 @@ static unsigned long frame_waiting;  // draws left out this frame for a build in
 static unsigned long builds_running, builds_done[2];
 static os_unfair_lock built_lock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSArray *> *built;  // {shader, variant, function} or {key, pipeline}, under built_lock
-static NSMutableSet<NSData *> *pipelines_building;
+static NSMutableSet<NSData *> *pipelines_building, *pipelines_failed;  // failed: logged once, not tried again
 
 static void build_queue(void (^block)(void))
 {
@@ -1310,9 +1439,16 @@ static void build_done(NSArray *b)
 // skipped (NSNull in the cache), so one bad shader does not end the game.
 static id<MTLFunction> shader_function(BLShader *sh, const struct d3d_shader_variant *v)
 {
+    for (int i = 0; i < sh->nrecent; i++)
+        if (!memcmp(&sh->recent_v[i], v, sizeof *v)) return sh->recent_f[i] == [NSNull null] ? nil : sh->recent_f[i];
     NSData *key = [NSData dataWithBytes:v length:sizeof *v];
     id f = sh->variants[key];
-    if (f) return f == [NSNull null] ? nil : f;
+    if (f) {
+        sh->recent_v[1] = sh->recent_v[0], sh->recent_f[1] = sh->recent_f[0];
+        sh->recent_v[0] = *v, sh->recent_f[0] = f;
+        if (sh->nrecent < 2) sh->nrecent++;
+        return f == [NSNull null] ? nil : f;
+    }
     if (builds_background && !sh->early) {
         if (!sh->building) sh->building = [NSMutableSet new];
         if (![sh->building containsObject:key]) {
@@ -1374,7 +1510,7 @@ void d3d_render_shader_created(struct obj *o)
                 v.tex_kind[i] = (uint8_t)(sh->info.sampler_type[i] ? sh->info.sampler_type[i] : D3D_TEX_2D);
     // With reflections on, the world's shaders draw with reflection info (setup_draw).
     effect_settings();
-    if (sh->info.pixel && (env_ssr || env_sss) && !(sh->info.color_outputs & 2)) v.reflection_info = 1;
+    if (sh->info.pixel && (ssr_on() || env_sss) && !(sh->info.color_outputs & 2)) v.reflection_info = 1;
     if (sh->info.pixel && env_ssil && !(sh->info.color_outputs & 4)) v.albedo = 1;
     static dispatch_queue_t queue;
     if (!queue) queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
@@ -1474,8 +1610,10 @@ struct pipe_key {
     uint8_t constant[17];
     uint8_t point;
     uint8_t info;    // reflection info attachment: 0 none, 1 kept, 2 written
-    uint8_t albedo;  // the surfaces' colour attachment (albedo_texture), the same
+    uint8_t albedo;  // the surfaces' colour attachment (albedo_texture), the same; 3 blended in by a decal
     uint8_t surface; // the surfaces' facing and roughness attachment (surface_texture), the same
+    uint8_t disp;    // how far they stand out (disp_texture), the same; 3 blended away by a see-through draw
+    uint8_t reactive;  // FSR 3's reactive mask (reactive_texture): 0 none, 1 kept, 2 written, 3 the most kept
 };
 
 static NSMutableDictionary<NSData *, id<MTLRenderPipelineState>> *pipelines;
@@ -1582,11 +1720,90 @@ static id<MTLRenderPipelineState> pipeline_build(MTLRenderPipelineDescriptor *d,
     return p;
 }
 
+// In front of `pipelines`, for the look-up every draw makes: keys hashed and compared in
+// place, with no NSData made. Like `pipelines`, nothing is taken out; once three quarters
+// full, new pipelines are only in `pipelines`.
+enum { PIPE_RECENT = 4096 };
+static struct pipe_recent { uint64_t h; struct pipe_key *k; void *p; } pipe_recent[PIPE_RECENT];
+static int npipe_recent;
+
+static uint64_t bytes_hash(const void *d, size_t n)
+{
+    const uint8_t *b = d;
+    uint64_t h = 0xcbf29ce484222325ull, w;
+    for (; n >= 8; b += 8, n -= 8) memcpy(&w, b, 8), h = (h ^ w) * 0x100000001b3ull, h ^= h >> 29;
+    for (; n; b++, n--) h = (h ^ *b) * 0x100000001b3ull;
+    return h ^ h >> 32;
+}
+
+static id<MTLRenderPipelineState> pipeline_cached(const struct pipe_key *k, uint64_t h)
+{
+    for (uint32_t i = (uint32_t)h & (PIPE_RECENT - 1);; i = (i + 1) & (PIPE_RECENT - 1)) {
+        const struct pipe_recent *r = &pipe_recent[i];
+        if (!r->k) return nil;
+        if (r->h == h && !memcmp(r->k, k, sizeof *k)) return (__bridge id<MTLRenderPipelineState>)r->p;
+    }
+}
+
+static void pipeline_remember(const struct pipe_key *k, uint64_t h, id<MTLRenderPipelineState> p)
+{
+    if (npipe_recent >= PIPE_RECENT * 3 / 4) return;
+    uint32_t i = (uint32_t)h & (PIPE_RECENT - 1);
+    while (pipe_recent[i].k) i = (i + 1) & (PIPE_RECENT - 1);
+    struct pipe_key *c = malloc(sizeof *c);
+    if (!c) return;
+    *c = *k;
+    pipe_recent[i] = (struct pipe_recent){h, c, (__bridge_retained void *)p};
+    npipe_recent++;
+}
+
+// Recent look-ups of a dictionary keyed by bytes, in front of it: a hit makes no NSData
+// and asks no dictionary. One per dictionary, its keys all one length; direct-mapped by the
+// key's hash. la_clear forgets them all, for a dictionary that has lost entries.
+enum { LA_SLOTS = 2048 };
+struct lookaside {
+    uint32_t gen;
+    struct la_slot { uint64_t h; uint32_t gen; void *key; void *val; } e[LA_SLOTS];
+};
+
+static int la_get(struct lookaside *la, const void *key, size_t len, void **val)
+{
+    uint64_t h = bytes_hash(key, len);
+    const struct la_slot *e = &la->e[h & (LA_SLOTS - 1)];
+    if (!e->key || e->gen != la->gen || e->h != h || memcmp(e->key, key, len)) return 0;
+    *val = e->val;
+    return 1;
+}
+
+static void la_put(struct lookaside *la, const void *key, size_t len, void *val)
+{
+    uint64_t h = bytes_hash(key, len);
+    struct la_slot *e = &la->e[h & (LA_SLOTS - 1)];
+    if (!e->key && !(e->key = malloc(len))) return;
+    memcpy(e->key, key, len);
+    e->h = h, e->gen = la->gen, e->val = val;
+}
+
+static void la_clear(struct lookaside *la) { la->gen++; }
+
+static void pipeline_failed(NSData *key)
+{
+    if (!pipelines_failed) pipelines_failed = [NSMutableSet new];
+    [pipelines_failed addObject:key];
+}
+
 static id<MTLRenderPipelineState> pipeline(struct pipe_key *k, id<MTLFunction> vs, id<MTLFunction> ps)
 {
-    NSData *key = [NSData dataWithBytes:k length:sizeof *k];
-    id<MTLRenderPipelineState> p = pipelines[key];
+    uint64_t h = bytes_hash(k, sizeof *k);
+    id<MTLRenderPipelineState> p = pipeline_cached(k, h);
     if (p) return p;
+    NSData *key = [NSData dataWithBytes:k length:sizeof *k];
+    p = pipelines[key];
+    if (p) {
+        pipeline_remember(k, h, p);
+        return p;
+    }
+    if ([pipelines_failed containsObject:key]) return nil;
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = vs;
     d.fragmentFunction = ps;
@@ -1617,11 +1834,39 @@ static id<MTLRenderPipelineState> pipeline(struct pipe_key *k, id<MTLFunction> v
     }
     if (k->albedo) {
         d.colorAttachments[2].pixelFormat = ALBEDO_FORMAT;
-        d.colorAttachments[2].writeMask = k->albedo == 2 ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;
+        d.colorAttachments[2].writeMask = k->albedo >= 2 ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;
+        if (k->albedo == 3) {  // a decal: its colour over the wall's by its alpha, the wall's mark kept
+            MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[2];
+            c.blendingEnabled = YES;
+            c.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha, c.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            c.sourceAlphaBlendFactor = MTLBlendFactorZero, c.destinationAlphaBlendFactor = MTLBlendFactorOne;
+        }
     }
     if (k->surface) {
         d.colorAttachments[3].pixelFormat = SURFACE_FORMAT;
         d.colorAttachments[3].writeMask = k->surface == 2 ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;
+    }
+    if (k->disp) {
+        d.colorAttachments[4].pixelFormat = DISP_FORMAT;
+        d.colorAttachments[4].writeMask = k->disp >= 2 ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;
+        if (k->disp == 3) {  // a see-through draw: the height times one minus its alpha, the rest kept
+            MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[4];
+            c.blendingEnabled = YES;
+            c.sourceRGBBlendFactor = MTLBlendFactorZero, c.destinationRGBBlendFactor = MTLBlendFactorOne;
+            c.sourceAlphaBlendFactor = MTLBlendFactorZero, c.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            c.rgbBlendOperation = c.alphaBlendOperation = MTLBlendOperationAdd;
+        }
+    }
+    if (k->reactive) {
+        MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[5];
+        c.pixelFormat = REACTIVE_FORMAT;
+        c.writeMask = k->reactive >= 2 ? MTLColorWriteMaskRed : MTLColorWriteMaskNone;
+        if (k->reactive == 3) {  // a see-through draw: the most of its mark and what is there
+            c.blendingEnabled = YES;
+            c.sourceRGBBlendFactor = c.destinationRGBBlendFactor = MTLBlendFactorOne;
+            c.sourceAlphaBlendFactor = c.destinationAlphaBlendFactor = MTLBlendFactorOne;
+            c.rgbBlendOperation = c.alphaBlendOperation = MTLBlendOperationMax;
+        }
     }
     d.depthAttachmentPixelFormat = (MTLPixelFormat)k->depth_format;
     d.stencilAttachmentPixelFormat = (MTLPixelFormat)k->depth_format;
@@ -1642,8 +1887,12 @@ static id<MTLRenderPipelineState> pipeline(struct pipe_key *k, id<MTLFunction> v
     p = pipeline_build(d, pre, vd);
     uint64_t dt = now_ns() - t0;
     build_ns[1] += dt, build_count[1]++, frame_build_ns += dt;
-    if (!p) return nil;  // not cached: rare, and the log says each time
+    if (!p) {
+        pipeline_failed(key);
+        return nil;
+    }
     pipelines[key] = p;
+    pipeline_remember(k, h, p);
     return p;
 }
 
@@ -1663,7 +1912,8 @@ static void builds_finish(void)
             [sh->building removeObject:b[1]];
             builds_done[0]++;
         } else {
-            if (b[1] != [NSNull null]) pipelines[b[0]] = b[1];  // a failed one is tried (and logged) again
+            if (b[1] != [NSNull null]) pipelines[b[0]] = b[1];
+            else pipeline_failed(b[0]);
             [pipelines_building removeObject:b[0]];
             builds_done[1]++;
         }
@@ -1676,15 +1926,21 @@ static void builds_finish(void)
     }
 }
 
-// Characters' own motion, for the temporal scaler. taa_motion's full-screen pass gives
-// every pixel the camera's motion, which is wrong for what moves by itself: a character's
-// bones change between frames, and the scaler then throws its history away there
-// (MetalFX blurs, FSR 4 shows the world view's own pixels as steps). So each skinned draw
-// of the world view is noted with its constants (motion_note in setup_draw, motion_keep in
-// render_draw); the same draw last frame (the same shader, vertices and indices, the nth
-// such draw this frame) gives last frame's constants, bones and camera both. taa_motion
-// then draws the noted ones again over its pass (motion_run), the shader run on both sets
-// of constants (d3d_shader_variant motion), where their depth matches what the frame drew.
+// Characters' and moving objects' own motion, for the temporal scaler. taa_motion's
+// full-screen pass gives every pixel the camera's motion, which is wrong for what moves by
+// itself: a character's bones change between frames, a door swings, a lift rises, and the
+// scaler then throws its history away there or trails it behind (MetalFX blurs and ghosts,
+// FSR 4 shows the world view's own pixels as steps). So each draw of the world view is
+// noted with its constants (motion_note in setup_draw, motion_keep in render_draw); the
+// same draw last frame (the same shader, vertices and indices, the nth such draw this
+// frame) gives last frame's constants, bones and camera both. A skinned draw is always
+// drawn again. Any other (rigid) only when it is solid (not blended, writing depth: a
+// see-through beam or glow owns no depth to move) and its model matrix changed since the
+// nearest of last frame's draws of the same model (motion_keep): the camera's motion is
+// already right for what stands still, and the same props are drawn in another order as
+// the view changes, so the nth draw of last frame can be another of them. taa_motion then draws
+// them again over its pass (motion_run), the shader run on both sets of constants
+// (d3d_shader_variant motion), where their depth matches what the frame drew.
 @interface BLMotionDraw : NSObject {
   @public
     BLShader *vs;
@@ -1698,6 +1954,9 @@ static void builds_finish(void)
     NSInteger bv;
     NSData *c, *cp;  // this frame's constants and last frame's
     struct d3d_vs_params vp;
+    int rigid;  // not skinned: drawn again only when it moved (motion_keep)
+    int32_t cap_off;  // its vertices' place in the characters' for the live lamps (lamp_caster_note), less its vertex ids
+    uint32_t cap_ix;  // its indices' place in lamp_cap_ix
 }
 @end
 @implementation BLMotionDraw
@@ -1705,6 +1964,8 @@ static void builds_finish(void)
 static NSMutableArray<BLMotionDraw *> *motion_draws;
 static NSMutableDictionary<NSData *, NSData *> *motion_seen, *motion_last;  // constants by draw, this frame and last
 static NSMutableDictionary<NSData *, NSNumber *> *motion_count;              // this frame's draws by draw
+// The rigid draws of each model, this frame and last: constants and model matrix in turn.
+static NSMutableDictionary<NSData *, NSMutableArray<NSData *> *> *rigid_seen, *rigid_last;
 static BLMotionDraw *motion_now;  // setup_draw's, for render_draw to finish or drop
 static unsigned long motion_shown;
 
@@ -1737,9 +1998,15 @@ static id<MTLDepthStencilState> depth_state(struct d3d_state *s, int has_depth)
             if (k[10]) k[11] = rs[186], k[12] = rs[187], k[13] = rs[188], k[14] = rs[189];
         }
     }
+    static struct lookaside la;
+    void *known;
+    if (la_get(&la, k, sizeof k, &known)) return (__bridge id<MTLDepthStencilState>)known;
     NSData *key = [NSData dataWithBytes:k length:sizeof k];
     id<MTLDepthStencilState> d = depth_states[key];
-    if (d) return d;
+    if (d) {
+        la_put(&la, k, sizeof k, (__bridge void *)d);
+        return d;
+    }
     MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
     dd.depthCompareFunction = k[0] ? compare(k[2]) : MTLCompareFunctionAlways;
     dd.depthWriteEnabled = k[0] && k[1];
@@ -1767,6 +2034,7 @@ static id<MTLDepthStencilState> depth_state(struct d3d_state *s, int has_depth)
     }
     d = [mtl newDepthStencilStateWithDescriptor:dd];
     depth_states[key] = d;
+    la_put(&la, k, sizeof k, (__bridge void *)d);
     return d;
 }
 
@@ -1786,9 +2054,15 @@ static id<MTLSamplerState> sampler_state(const uint32_t *ss, int mipmapped)
     uint32_t k[8] = {ss[1], ss[2], ss[3], ss[5], ss[6], mipmapped ? ss[7] : 0, ss[9], ss[10]};
     uint32_t border = ss[4];
     k[0] |= (border == 0xFFFFFFFFu ? 1u : border >> 24 ? 2u : 0u) << 8;  // border: opaque white/black or transparent
+    static struct lookaside la;
+    void *known;
+    if (la_get(&la, k, sizeof k, &known)) return (__bridge id<MTLSamplerState>)known;
     NSData *key = [NSData dataWithBytes:k length:sizeof k];
     id<MTLSamplerState> st = samplers[key];
-    if (st) return st;
+    if (st) {
+        la_put(&la, k, sizeof k, (__bridge void *)st);
+        return st;
+    }
     MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
     d.sAddressMode = address_mode(ss[1]);
     d.tAddressMode = address_mode(ss[2]);
@@ -1809,6 +2083,7 @@ static id<MTLSamplerState> sampler_state(const uint32_t *ss, int mipmapped)
     d.supportArgumentBuffers = YES;  // for argument tables
     st = [mtl newSamplerStateWithDescriptor:d];
     samplers[key] = st;
+    la_put(&la, k, sizeof k, (__bridge void *)st);
     return st;
 }
 
@@ -1884,7 +2159,7 @@ static void ensure_device(void)
     deep_color = !(getenv("BL_DEEP_COLOR") && !strcmp(getenv("BL_DEEP_COLOR"), "0"));
     env_widescreen = !(getenv("BL_WIDESCREEN") && !strcmp(getenv("BL_WIDESCREEN"), "stretch"));
     effect_settings();
-    env_ao_radius = getenv("BL_AO_RADIUS") ? (float)atof(getenv("BL_AO_RADIUS")) : 32;
+    env_ao_radius = getenv("BL_AO_RADIUS") ? (float)atof(getenv("BL_AO_RADIUS")) : 64;
     env_ao_strength = getenv("BL_AO_STRENGTH") ? (float)atof(getenv("BL_AO_STRENGTH")) : 1;
     env_ao_thickness = getenv("BL_AO_THICKNESS") ? (float)atof(getenv("BL_AO_THICKNESS")) : 16;
     env_ao_power = getenv("BL_AO_POWER") ? (float)atof(getenv("BL_AO_POWER")) : 2.2f;
@@ -1895,6 +2170,7 @@ static void ensure_device(void)
     env_pom_dist = getenv("BL_POM_DIST") ? (float)atof(getenv("BL_POM_DIST")) : 1500;
     env_pom_rock = getenv("BL_POM_ROCK") ? (float)atof(getenv("BL_POM_ROCK")) : 2.5f;
     env_pom_ground = getenv("BL_POM_GROUND") ? (float)atof(getenv("BL_POM_GROUND")) : 2.0f;
+    env_ssdm_cavity = getenv("BL_SSDM_CAVITY") ? (float)atof(getenv("BL_SSDM_CAVITY")) : 0.35f;
     env_ssr_strength = getenv("BL_SSR_STRENGTH") ? (float)atof(getenv("BL_SSR_STRENGTH")) : 1;
     env_ssr_fresnel = getenv("BL_SSR_FRESNEL") ? (float)atof(getenv("BL_SSR_FRESNEL")) : 3;
     env_ssr_blur = getenv("BL_SSR_BLUR") ? (float)atof(getenv("BL_SSR_BLUR")) : 0.02f;
@@ -1909,11 +2185,10 @@ static void ensure_device(void)
     if (getenv("BL_DETAIL_STRENGTH")) env_detail_strength = (float)atof(getenv("BL_DETAIL_STRENGTH"));
     if (getenv("BL_SHINE")) env_shine = (float)atof(getenv("BL_SHINE"));
     if (getenv("BL_CHARLIGHT")) env_charlight = (float)atof(getenv("BL_CHARLIGHT"));
-    if (getenv("BL_GI_MIX")) env_gi_mix = (float)atof(getenv("BL_GI_MIX"));
-    if (getenv("BL_GI_LOG")) env_gi_log = atoi(getenv("BL_GI_LOG"));
     if (getenv("BL_CHARLIGHT_MIN")) env_charlight_min = (float)atof(getenv("BL_CHARLIGHT_MIN"));
     env_hair_u = getenv("BL_HAIR_U") && atoi(getenv("BL_HAIR_U"));
     if (getenv("BL_HAIR_FADE")) env_hair_fade = (float)atof(getenv("BL_HAIR_FADE"));
+    if (getenv("BL_HAIR_SIM")) env_hair_sim = atoi(getenv("BL_HAIR_SIM"));
     if (getenv("BL_TESS")) env_tess = atoi(getenv("BL_TESS"));
     if (getenv("BL_TESS_ROUND")) env_tess_round = (float)atof(getenv("BL_TESS_ROUND"));
     if (getenv("BL_SHARPEN_STRENGTH")) env_sharpen_strength = (float)atof(getenv("BL_SHARPEN_STRENGTH"));
@@ -1934,6 +2209,9 @@ static void ensure_device(void)
     if (getenv("BL_SSIL_RADIUS")) env_ssil_radius = (float)atof(getenv("BL_SSIL_RADIUS"));
     if (getenv("BL_SSIL_STRENGTH")) env_ssil_strength = (float)atof(getenv("BL_SSIL_STRENGTH"));
     if (getenv("BL_SSIL_BLUR")) env_ssil_blur = atoi(getenv("BL_SSIL_BLUR"));
+    if (getenv("BL_GI_STRENGTH")) env_gi_strength = (float)atof(getenv("BL_GI_STRENGTH"));
+    if (getenv("BL_GI_AMBIENT")) env_gi_ambient = (float)atof(getenv("BL_GI_AMBIENT"));
+    if (getenv("BL_GI_GLOW")) env_gi_glow = (float)atof(getenv("BL_GI_GLOW"));
     if (getenv("BL_BLOOM_STRENGTH")) env_bloom_strength = (float)atof(getenv("BL_BLOOM_STRENGTH"));
     if (getenv("BL_BLOOM_THRESHOLD")) env_bloom_threshold = (float)atof(getenv("BL_BLOOM_THRESHOLD"));
     if (getenv("BL_GLARE_STRENGTH")) env_glare_strength = (float)atof(getenv("BL_GLARE_STRENGTH"));
@@ -2023,7 +2301,7 @@ static NSInteger pass_stat(const char *name)
 
 static BLRender *stat_render(MTL4RenderPassDescriptor *d, const char *name)
 {
-    for (int i = 0; i < 5; i++) mtl4_track(d.colorAttachments[i].texture);
+    for (int i = 0; i < 8; i++) mtl4_track(d.colorAttachments[i].texture);  // 5: FSR 3's reactive mask
     mtl4_track(d.depthAttachment.texture), mtl4_track(d.stencilAttachment.texture);
     NSInteger n = pass_stat(name);
     return [[BLRender alloc] initWithEncoder:[command_buffer() renderCommandEncoderWithDescriptor:d]
@@ -2090,6 +2368,7 @@ static void end_pass(void)
 // Opens a pass on the bound targets (render_target[0], depth_stencil), applying
 // pending clears for them.
 static void write_png(id<MTLBuffer> b, NSUInteger w, NSUInteger h, const char *path);
+static id<MTLBuffer> read_target(id<MTLTexture> t);
 static struct obj *last_offscreen_target;  // for BL_DUMP_FRAME: the last non-back-buffer color target
 
 // Reflection info drawn by the world view's shaders (d3d_shader_variant reflection_info),
@@ -2150,8 +2429,50 @@ static id<MTLTexture> surface_texture(id<MTLTexture> color)
     return t;
 }
 
+// The surfaces' facing from their slope alone (d3d_shader_variant surface 2), for the surface
+// depth's rounded edges (bevel_run); 0 where nothing was drawn.
+static unsigned long disp_frame = ~0ul;  // the frame it was last drawn in
+static id<MTLTexture> disp_texture(id<MTLTexture> color)
+{
+    static id<MTLTexture> t;
+    if (!t || t.width != color.width || t.height != color.height) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:DISP_FORMAT
+                                                                                     width:color.width
+                                                                                    height:color.height
+                                                                                 mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModePrivate;
+        t = [mtl newTextureWithDescriptor:td];
+        t.label = @"surface depth";
+    }
+    return t;
+}
+
+// FSR 3's reactive mask (Upscaler None, fsr3_native.inc): the world view's see-through
+// draws (smoke, glows, glass; not decals) mark how much they changed a pixel, solid ones
+// clear it (d3d_shader_variant reactive), so FSR 3 leans less on the history there and
+// they do not smear. 0 where nothing see-through was drawn.
+static unsigned long reactive_frame = ~0ul;  // the frame it was last drawn in
+static id<MTLTexture> reactive_texture(id<MTLTexture> color)
+{
+    static id<MTLTexture> t;
+    if (!t || t.width != color.width || t.height != color.height) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:REACTIVE_FORMAT
+                                                                                     width:color.width
+                                                                                    height:color.height
+                                                                                 mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModePrivate;
+        t = [mtl newTextureWithDescriptor:td];
+        t.label = @"reactive mask";
+    }
+    return t;
+}
+
 static id<MTLTexture> hdr_world;
 static unsigned long hdr_world_frame;  // the frame hdr_world was copied in
+static unsigned long world_drawn_frame;  // the last frame a world view was finished in
+static unsigned long world_keep;         // copied for the pause menu up to this frame (bl_metal_keep_world)
 
 // The object whose `blank` stands for a colour target's texture: the surface's own, or the
 // texture it is the only level and face of; NULL for a level of a bigger one.
@@ -2181,6 +2502,9 @@ static BLRender *pass(struct d3d_state *s)
         struct obj *b = blank_of(color);
         int blank = b && b->blank;
         if (b) b->blank = 0;
+        // So does the world view's smaller picture when upscaling: what the game never draws
+        // in it (its alpha) held whatever the memory held, often not a number.
+        if (world_low && color == world_bb && world_color_blank) blank = 1, world_color_blank = 0;
         if (clear_color_target == color) {
             d.colorAttachments[0].loadAction = MTLLoadActionClear;
             d.colorAttachments[0].clearColor = clear_color;
@@ -2219,8 +2543,9 @@ static BLRender *pass(struct d3d_state *s)
     // The world view's passes on the back buffer also draw reflection info (post_run),
     // cleared with the frame's first one or with the colour; with skin scattering it also
     // marks what characters drew (d3d_shader_variant skin).
-    int info = (env_ssr || env_sss || contact_on() || wet_on()) && color && color == s->back_buffer && !menu_frame &&
-               view_state != 2;
+    int info = (ssr_on() || env_sss || contact_on() || wet_on() || ssdm_on() || rc_on() || lamps_wanted()) &&
+               color &&
+               color == s->back_buffer && !menu_frame && view_state != 2;
     if (info) {
         id<MTLTexture> ct = target_texture(color);
         MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[1];
@@ -2232,9 +2557,10 @@ static BLRender *pass(struct d3d_state *s)
         info_frame = frames;
     }
     // And the surfaces' colour, for the bounced light, the contact shadows (which props
-    // are) and the light through thin parts of skin, cleared the same way.
-    int albedo = (env_ssil || contact_on() || (env_sss && env_sss_through > 0 && pcss_on())) && color &&
-                 color == s->back_buffer && !menu_frame && view_state != 2;
+    // are), the light through thin parts of skin and the traced light, cleared the same way.
+    int albedo = (env_ssil || env_gi || contact_on() || (env_sss && env_sss_through > 0 && pcss_on()) || rc_on() || lamps_wanted() ||
+                  rtr_wanted()) &&
+                 color && color == s->back_buffer && !menu_frame && view_state != 2;
     if (albedo) {
         MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[2];
         a.texture = albedo_texture(target_texture(color));
@@ -2244,8 +2570,9 @@ static BLRender *pass(struct d3d_state *s)
         a.clearColor = MTLClearColorMake(0, 0, 0, 0);
         albedo_frame = frames;
     }
-    // And the surfaces' facing and roughness, for the reflections, cleared the same way.
-    int surface = info && (env_ssr || wet_on()) && env_pbr;
+    // And the surfaces' facing and roughness, for the reflections and the traced light,
+    // cleared the same way.
+    int surface = info && (((ssr_on() || wet_on() || ssdm_on()) && env_pbr) || rc_on() || lamps_wanted());
     if (surface) {
         MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[3];
         a.texture = surface_texture(target_texture(color));
@@ -2255,8 +2582,32 @@ static BLRender *pass(struct d3d_state *s)
         a.clearColor = MTLClearColorMake(0, 0, 0, 0);
         surface_frame = frames;
     }
+    // And their facing from their slope alone, for the rounded edges, cleared the same way.
+    int disp = surface && ssdm_on();
+    if (disp) {
+        MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[4];
+        a.texture = disp_texture(target_texture(color));
+        a.storeAction = MTLStoreActionStore;
+        int fresh = disp_frame != frames || d.colorAttachments[0].loadAction == MTLLoadActionClear;
+        a.loadAction = fresh ? MTLLoadActionClear : MTLLoadActionLoad;
+        a.clearColor = MTLClearColorMake(0, 0, 0, 0);
+        disp_frame = frames;
+    }
+    // And the reactive mask, for FSR 3 with Upscaler None (its anti-aliasing) and for MTSR,
+    // cleared the same way.
+    int reactive = (upscaler == UPSCALER_NONE || upscaler == UPSCALER_MTSR) && color && color == s->back_buffer && !menu_frame && view_state != 2;
+    if (reactive) {
+        MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[5];
+        a.texture = reactive_texture(target_texture(color));
+        a.storeAction = MTLStoreActionStore;
+        int fresh = reactive_frame != frames || d.colorAttachments[0].loadAction == MTLLoadActionClear;
+        a.loadAction = fresh ? MTLLoadActionClear : MTLLoadActionLoad;
+        a.clearColor = MTLClearColorMake(0, 0, 0, 0);
+        reactive_frame = frames;
+    }
     enc = stat_render(d, __func__);
     enc_color = color, enc_depth = depth, enc_info = info, enc_albedo = albedo, enc_surface = surface;
+    enc_disp = disp, enc_reactive = reactive;
     int world_end = (post_result || ao_result || contact_result || pshadow_result) && color && color == s->back_buffer;
     if (post_result && color && color == s->back_buffer) post_apply(enc, target_texture(color), depth != NULL);
     if (ao_result && color && color == s->back_buffer) ao_apply(enc, target_texture(color), depth != NULL);
@@ -2268,16 +2619,13 @@ static BLRender *pass(struct d3d_state *s)
         dof_now = 0;
         dof_run(target_texture(color), target_texture(depth), d);
     }
-    if (mblur_now && view_state == 2 && color && color == s->back_buffer && depth) {
-        mblur_now = 0;
-        mblur_run(target_texture(color), target_texture(depth), d);
-    }
     // The world view with its effects drawn in, before the view model and HUD: through
     // the temporal scaler (and up to the window's size when upscaling).
     if ((taa_pending || world_low) && view_state == 2 && color && color == s->back_buffer) world_up(s, d);
-    if (world_end) {
-        // A copy of the finished world view, before the view model and HUD: what the
-        // pause menu shows behind it.
+    if (world_end) world_drawn_frame = frames;
+    if (world_end && (rain_held.count || frames <= world_keep)) {
+        // A copy of the finished world view, before the view model and HUD, for what reads
+        // it: the pause menu, which shows it behind itself, and the rain drawn next.
         [enc endEncoding];
         id<MTLTexture> ct = target_texture(color);
         hdr_world = ao_texture(7, ct.pixelFormat, ct.width, ct.height);
@@ -2307,6 +2655,8 @@ static void flush_clear_of(struct obj *o)
         // The world view's smaller depth buffer goes with its own picture (pass).
         if (world_low && o == world_ds) tmp.render_target[0] = world_bb;
     }
+    // The whole target: an empty viewport would read as a part draw (shadow_spot).
+    if (tmp.render_target[0]) tmp.viewport[2] = tmp.render_target[0]->width, tmp.viewport[3] = tmp.render_target[0]->height;
     end_pass();
     pass(&tmp);
     end_pass();
@@ -2354,15 +2704,17 @@ void d3d_render_free(struct obj *o)
     if (o->pom) CFRelease(o->pom), o->pom = NULL;
     if (o == world_bb) world_bb = NULL, world_low = 0;
     if (o == world_ds) world_ds = NULL, world_low = 0;
-    if (!o->gpu) return;
-    id t = (__bridge_transfer id)o->gpu;  // released when t goes out of scope
-    (void)t;
-    o->gpu = NULL;
+    lightmap_forget(o);
+    // Before the early return: a surface cleared whole and freed before any pass has no
+    // Metal texture yet, and the waiting clear must not keep its address.
     if (enc_color == o || enc_depth == o) end_pass();
     if (clear_color_target == o) clear_color_target = NULL;
     if (clear_depth_target == o) clear_depth_target = NULL;
     if (shadow_atlas == o) shadow_atlas = NULL;
-    lightmap_forget(o);
+    if (!o->gpu) return;
+    id t = (__bridge_transfer id)o->gpu;  // released when t goes out of scope
+    (void)t;
+    o->gpu = NULL;
 }
 
 // Full screen when the game asks for it (no -window), unless BL_FULLSCREEN says otherwise.
@@ -2407,7 +2759,13 @@ static uint32_t game_window;
 // (sRGB carried on past 1): the headroom or BL_HDR_PEAK, whichever is less.
 static float hdr_headroom(void)
 {
-    return env_hdr_headroom > 0 ? env_hdr_headroom : layer ? bl_cocoa_edr_headroom() : 4;
+    // asked of the screen once a frame: draws ask it too
+    static float screen;
+    static unsigned long asked = ~0ul;
+    if (env_hdr_headroom > 0) return env_hdr_headroom;
+    if (!layer) return 4;
+    if (asked != frames) screen = bl_cocoa_edr_headroom(), asked = frames;
+    return screen;
 }
 
 static float hdr_peak(void)
@@ -2472,37 +2830,49 @@ void d3d_render_resize(uint32_t width, uint32_t height)
 
 // The Video tab's Apply with a new resolution (bl_vgui.c): 1 if it is drawn live from the
 // next frame, 0 if it needs the game started again. Live are the sizes of the game's
-// shape (within 1%): the world view is drawn at it (world_size); the game keeps its own
-// size, which its menus and HUD are laid out for. The game saves the size, so the next
-// start is at it.
+// shape (within 1%): the back buffer, its depth and the window's picture become that size
+// (out_apply); the game keeps its own size, which its menus and HUD are laid out for, and
+// they are scaled to it. The game saves the size, so the next start is at it.
 int bl_render_live_mode(uint32_t width, uint32_t height)
 {
     if (!resized_w || !resized_h || !width || !height || width > 16384 || height > 16384) return 0;
     uint32_t cw, ch;
     bl_render_output_size(&cw, &ch);
     if (width == cw && height == ch) return 0;
+    if (!bl_upscaler_fits(width, height)) return 0;  // the Video tab refuses it before (bl_vgui.c)
     if (fabs((double)width * resized_h - (double)height * resized_w) > 0.01 * (double)height * resized_w) return 0;
     view_next_w = width, view_next_h = height;
     return 1;
 }
 
-// The resolution the world view is drawn at now (or from the next frame), for bl_vgui.c.
+// The resolution drawn now (or from the next frame), for bl_vgui.c.
 void bl_render_output_size(uint32_t *width, uint32_t *height)
 {
     *width = view_next_w ? view_next_w : view_w ? view_w : resized_w;
     *height = view_next_h ? view_next_h : view_h ? view_h : resized_h;
 }
 
-// Between frames: a resolution from the Video tab.
+static void fx_retire(id old);
+
+// Between frames: a resolution from the Video tab. The back buffer and
+// its depth get textures of that size when next drawn (target_full), the old ones held
+// until no frame in flight uses them, and the window's picture is made that size.
 static void out_apply(struct d3d_state *s)
 {
-    if (view_next_w) {
-        int native = view_next_w == resized_w && view_next_h == resized_h;
-        view_w = native ? 0 : view_next_w, view_h = native ? 0 : view_next_h;
-        fprintf(stderr, "[metal] resolution: %ux%u, drawn live (the game's own %ux%u)\n", view_next_w, view_next_h,
-                resized_w, resized_h);
-        view_next_w = view_next_h = 0;
-    }
+    if (!view_next_w) return;
+    int native = view_next_w == resized_w && view_next_h == resized_h;
+    view_w = native ? 0 : view_next_w, view_h = native ? 0 : view_next_h;
+    struct obj *own[2] = {s->back_buffer, s->auto_depth};
+    for (int i = 0; i < 2; i++)
+        if (own[i] && own[i]->gpu) {
+            fx_retire((__bridge_transfer id)own[i]->gpu);
+            own[i]->gpu = NULL;
+        }
+    out_bb = s->back_buffer, out_ds = s->auto_depth;
+    if (layer) layer.drawableSize = CGSizeMake(view_next_w, view_next_h);
+    fprintf(stderr, "[metal] resolution: %ux%u, drawn live (the game's own %ux%u)\n", view_next_w, view_next_h,
+            resized_w, resized_h);
+    view_next_w = view_next_h = 0;
 }
 
 // Viewport and scissor for the bound target.
@@ -2582,7 +2952,7 @@ void d3d_render_clear(struct d3d_state *s, uint32_t count, uint32_t rects, uint3
     MTLPixelFormat dfmt = ds ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatInvalid;
     uint32_t mask = (flags & 1 ? 1u : 0u) | (flags & 2 && ds ? 2u : 0u) | (flags & 4 && ds ? 4u : 0u);
     if (!mask) return;
-    [e setRenderPipelineState:clear_pipeline(t.pixelFormat, dfmt, mask, enc_info | enc_albedo << 1 | enc_surface << 2)];
+    [e setRenderPipelineState:clear_pipeline(t.pixelFormat, dfmt, mask, enc_info | enc_albedo << 1 | enc_surface << 2 | enc_disp << 3 | enc_reactive << 4)];
     static NSMutableDictionary *clear_depth_states;
     if (!clear_depth_states) clear_depth_states = [NSMutableDictionary new];
     NSNumber *dk = @(mask);
@@ -2667,10 +3037,12 @@ static id<MTLRenderPipelineState> clear_pipeline(MTLPixelFormat color, MTLPixelF
     d.colorAttachments[0].pixelFormat = color;
     d.colorAttachments[0].writeMask = mask & 1 ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;
     // info: bit 0 the reflection info attachment, bit 1 the surfaces' colour, bit 2 their
-    // facing.
+    // facing, bit 3 how far they stand out, bit 4 FSR 3's reactive mask.
     if (info & 1) d.colorAttachments[1].pixelFormat = INFO_FORMAT, d.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
     if (info & 2) d.colorAttachments[2].pixelFormat = ALBEDO_FORMAT, d.colorAttachments[2].writeMask = MTLColorWriteMaskNone;
     if (info & 4) d.colorAttachments[3].pixelFormat = SURFACE_FORMAT, d.colorAttachments[3].writeMask = MTLColorWriteMaskNone;
+    if (info & 8) d.colorAttachments[4].pixelFormat = DISP_FORMAT, d.colorAttachments[4].writeMask = MTLColorWriteMaskNone;
+    if (info & 16) d.colorAttachments[5].pixelFormat = REACTIVE_FORMAT, d.colorAttachments[5].writeMask = MTLColorWriteMaskNone;
     d.depthAttachmentPixelFormat = depth;
     d.stencilAttachmentPixelFormat = depth;
     NSError *error = nil;
@@ -2793,6 +3165,7 @@ static int env_pshadow = 1, env_pshadow_show, env_pshadow_res = 512;
 static float env_pshadow_strength = 0.5f, env_pshadow_near = 12, env_pshadow_soft = 6;
 static struct d3d_shadow_cell shadow_cells[64];
 static float shadow_rows[64][2][4];  // the x and y rows of each cell's caster (skin_through)
+static unsigned long shadow_cell_drawn[64];  // the frame each cell's caster was last drawn in
 
 // The atlas is a 1024x1024 A8R8G8B8 render target, but so is the water's refraction (the
 // picture under its surface): the atlas is the one the game draws in parts, a caster's cell
@@ -2912,7 +3285,7 @@ static void shadow_draw(const struct d3d_state *s, BLRender *e, const struct pip
              r[2][2] > 0}};
         for (uint32_t y = v[1] / 128; y < 8 && y * 128 < v[1] + v[3]; y++)
             for (uint32_t x = v[0] / 128; x < 8 && x * 128 < v[0] + v[2]; x++) {
-                shadow_cells[y * 8 + x] = c;
+                shadow_cells[y * 8 + x] = c, shadow_cell_drawn[y * 8 + x] = frames;
                 memcpy(shadow_rows[y * 8 + x][0], r[0], 16), memcpy(shadow_rows[y * 8 + x][1], r[1], 16);
             }
         return;
@@ -3014,23 +3387,25 @@ static int draw_reads_atlas(const struct d3d_state *s)
 // at half resolution: view depth from the depth buffer, and 4 smaller copies of it, each
 // pixel a weighted average of 4 that leans to the farthest (XeGTAO's depth filter), which
 // the longer steps read so that they land on stable values; the occlusion, 3 slices of 6
-// steps a side (2 under TAA, whose history makes up the rest) whose angles and offsets
-// follow a 4x4 pattern; a depth-aware 4x4 filter
-// that averages the pattern out; and, at full resolution, a depth-aware upsample that
-// multiplies the image by the result. The occlusion uses visibility bitmasks (Therrien,
+// steps a side whose angles and offsets follow a fixed 4x4 pattern; a depth-aware 4x4
+// filter that averages the pattern out; and, at full resolution, a depth-aware upsample
+// that multiplies the image by the result. The occlusion uses visibility bitmasks (Therrien,
 // Levesque and Gilet 2023) in place of GTAO's two horizons: each slice's half circle
 // around the normal is 32 sectors, spaced so that each carries the same share of
 // cosine-weighted light, and every sample, taken to be BL_AO_THICKNESS deep, blocks only
 // the sectors between its front and its back. Light then gets in behind thin things
 // (railings, an arm) instead of the wall behind them darkening as if they were solid all
-// the way back. Under TAA the sample pattern turns each frame and the filtered result is
-// blended with last frame's (ao_history) before the upsample, which weights the four
+// the way back. The pattern is the same every frame and nothing is kept from the frame
+// before: blended with last frame's, the occlusion a moving character casts on the floor
+// stayed behind as a dark trail (the floor follows only the camera), and the image's own
+// smoothing (FSR 3) takes the frames together; where the occlusion moves over what stays
+// still, it is told to lean less on its history there (ao_react, fsr3_react). The upsample weights the four
 // half-resolution pixels around by how close their depth is (ao_up). Pixels bright in the
 // image (lamps, neon, lit signs) are left undarkened (ao_apply).
 // As XeGTAO, the result is raised to a power before it is applied, which darkens corners
 // and creases to what the eye expects.
 // BL_AO=1 turns it on, BL_AO=show shows the occlusion alone; BL_AO_RADIUS
-// (world units, default 32), BL_AO_THICKNESS (world units, default 16), BL_AO_POWER
+// (world units, default 64), BL_AO_THICKNESS (world units, default 16), BL_AO_POWER
 // (default 2.2) and BL_AO_STRENGTH (default 1) tune it.
 
 struct ao_params {
@@ -3041,21 +3416,31 @@ struct ao_params {
     float max_px, strength;  // max_px: largest radius in half-resolution pixels
     float thickness;         // how deep each sample is taken to be (world units)
     float mip_offset;        // steps longer than 2^this half-resolution pixels read the smaller depth copies
-    float frame;             // under TAA the frame number (the sample pattern turns with it), else 0
+    float frame;             // the bounced light's under TAA: the frame number (its pattern turns with it), else 0
     float glow;              // 1: leave bright pixels (lamps, neon) undarkened as they get bright
-    float slices;            // the occlusion's slices: fewer under TAA
+    float slices;            // slices: the bounced light's fewer under TAA
     float power;             // the occlusion raised to this before it is applied (XeGTAO's final power)
     // The bounced light gathered along (ao_main_il, ssil_run): its strength (0 none), how
     // far it reaches (world units, and at most this many half-resolution pixels), the
-    // picture's mipmap levels, and its fade with distance: saturate(depth * mul + add).
+    // light source's (ssil_volume) levels less one, and its fade with distance:
+    // saturate(depth * mul + add).
     float il, il_radius, il_max_px, il_level, fade_mul, fade_add;
+    // ao_apply: how much of the occlusion people (characters, marked in the reflection
+    // info) take, where that info was drawn this frame (1: as everything else).
+    float people;
 };
+
+// The full-resolution occlusion applied this frame and the frame before (for FSR 3's
+// reactive mask, ao_react), and this frame's parameters.
+static id<MTLTexture> ao_now, ao_before;
+static unsigned long ao_now_frame = ~0ul, ao_before_frame = ~0ul;
+static struct ao_params ao_now_params;
 
 static NSString *const ao_source =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
      "struct AOP { float2 full, hsize; float alpha, beta, p00, p11, radius, inv_radius2, max_px, strength, thickness, mip_offset,\n"
-     "             frame, glow, slices, power, il, il_radius, il_max_px, il_level, fade_mul, fade_add; };\n"
+     "             frame, glow, slices, power, il, il_radius, il_max_px, il_level, fade_mul, fade_add, people; };\n"
      "struct V { float4 pos [[position]]; };\n"
      "vertex V ao_vs(uint id [[vertex_id]]) {\n"
      "    V v; float2 t = float2((id << 1) & 2, id & 2); v.pos = float4(t * 2.0 - 1.0, 0.0, 1.0); return v; }\n"
@@ -3091,16 +3476,29 @@ static NSString *const ao_source =
      "    float w = m == 0 ? z0.read(r).x : m == 1 ? z1.read(r).x : m == 2 ? z2.read(r).x : m == 3 ? z3.read(r).x : z4.read(r).x;\n"
      "    return w <= 0.0 ? 1e6 : w; }\n"
      "constant float3 luma = float3(0.299, 0.587, 0.114);\n"
+     // The bounced light's source where a sample is (ssil_volume: level lev, blended
+     // between levels), as much as it gives off towards the pixel gathering (L: from that
+     // pixel to it): its light times the share its surfaces face that way, the clamped
+     // cosine's first two spherical-harmonic bands over their brightness-weighted facing
+     // (1 facing it, a third side on, none facing away; a third whichever way where they
+     // face every way). ao_main has none (a plain texture: never read).
+     "static float3 vol_light(texture3d<float> rad, texture3d<float> dir, float2 uv, float lev, float3 L) {\n"
+     "    constexpr sampler vs(filter::linear, address::clamp_to_edge);\n"
+     "    float3 q = float3(uv, (lev + 0.5) / float(rad.get_depth()));\n"
+     "    float4 d = dir.sample(vs, q);\n"
+     "    return rad.sample(vs, q).rgb * saturate(0.25 - 0.5 * dot(d.xyz / max(d.w, 1e-4), L)) / 0.75; }\n"
+     "static float3 vol_light(texture2d<float> rad, texture2d<float> dir, float2 uv, float lev, float3 L) { return 0.0; }\n"
      // The ssil_blur's depth edges, 2 bits each.
      "static float pack_edges(float4 e) {\n"
      "    e = round(saturate(e) * 3.05);\n"
      "    return dot(e, float4(64.0 / 255.0, 16.0 / 255.0, 4.0 / 255.0, 1.0 / 255.0)); }\n"
-     // The occlusion at p; with il also the light bounced onto it from the picture ct
-     // (ssil_color) and its depth edges: each sample's colour for the sectors it is the
+     // The occlusion at p; with il also the light bounced onto it from its source (rad,
+     // dir: ssil_volume) and its depth edges: each sample's light for the sectors it is the
      // first to cover (Therrien et al.'s indirect light from the same bitmasks), so what is
      // nearer along a slice hides what is behind it.
+     "template <typename T>\n"
      "static float trace(constant AOP &a, texture2d<float> zt, texture2d<float> z1, texture2d<float> z2,\n"
-     "                   texture2d<float> z3, texture2d<float> z4, texture2d<float> ct, int2 p, bool il,\n"
+     "                   texture2d<float> z3, texture2d<float> z4, T rad, T dir, int2 p, bool il,\n"
      "                   thread float3 &bounce, thread float4 &edge) {\n"
      "    int2 hs = int2(a.hsize) - 1;\n"
      "    bounce = 0.0, edge = 1.0;\n"
@@ -3124,20 +3522,20 @@ static NSString *const ao_source =
      "    float rfar = il ? min(a.il_radius * a.p00 * 0.5 * a.hsize.x / P.z, a.il_max_px) : 0.0;\n"
      "    float n0 = (bayer[(p.x & 3) + (p.y & 3) * 4] + 0.5) / 16.0;\n"
      "    float n1 = (bayer[((p.x + 2) & 3) + ((p.y + 1) & 3) * 4] + 0.5) / 16.0;\n"
-     // Under TAA the pattern turns each frame (golden-ratio steps), and ao_history adds the
-     // frames up.
+     // With the bounced light under TAA the pattern turns each frame (golden-ratio steps),
+     // and its history adds the frames up; the occlusion alone keeps it still (frame 0).
      "    n0 = fract(n0 + a.frame * 0.618034), n1 = fract(n1 + a.frame * 0.754878);\n"
-     // The bounced light also takes FAR steps a side past the occlusion's radius, out to its own.
-     "    const int SLICES = int(a.slices), STEPS = 6, FAR = il && rfar > rpx ? 6 : 0;\n"
-     "    constexpr sampler cs(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
+     // The bounced light also takes FAR steps a side past the occlusion's radius, out to its
+     // own, spaced out exponentially (denser near).
+     "    const int SLICES = int(a.slices), STEPS = 6, FAR = il && rfar > rpx ? 10 : 0;\n"
      "    float vis = 0.0, wsum = 0.0;\n"
      "    float3 lit = 0.0;\n"
      "    for (int s = 0; s < SLICES; s++) {\n"
      "        float phi = (float(s) + n0) * (M_PI_F / float(SLICES));\n"
      "        float2 omega = float2(cos(phi), -sin(phi));\n"
-     "        float3 dir = float3(cos(phi), sin(phi), 0.0);\n"
-     "        float3 ortho = dir - dot(dir, V) * V;\n"
-     "        float3 axis = normalize(cross(dir, V));\n"
+     "        float3 sdir = float3(cos(phi), sin(phi), 0.0);\n"
+     "        float3 ortho = sdir - dot(sdir, V) * V;\n"
+     "        float3 axis = normalize(cross(sdir, V));\n"
      "        float3 pn = N - axis * dot(N, axis);\n"
      "        float plen = length(pn);\n"
      "        float cosn = saturate(dot(pn, V) / max(plen, 1e-4));\n"
@@ -3152,7 +3550,7 @@ static NSString *const ao_source =
      "            for (int k = 0; k < STEPS + FAR; k++) {\n"
      "                bool far = k >= STEPS;\n"
      "                float t = far ? (float(k - STEPS) + n1) / float(FAR) : (float(k) + n1) / float(STEPS);\n"
-     "                float len = far ? rpx + (rfar - rpx) * t * t : max(t * t * rpx, float(k) * 0.5 + 1.0);\n"
+     "                float len = far ? rpx + (rfar - rpx) * (exp2(4.0 * t) - 1.0) / 15.0 : max(t * t * rpx, float(k) * 0.5 + 1.0);\n"
      "                int2 q = clamp(int2(float2(p) + 0.5 + sd * omega * len), int2(0), hs);\n"
      // Longer steps read the smaller copies (XeGTAO's mip offset, 3.3).
      "                int m = clamp(int(log2(len) - a.mip_offset), 0, 4);\n"
@@ -3174,12 +3572,19 @@ static NSString *const ao_source =
      "                uint mask = b1 > b0 ? (b1 - b0 >= 32u ? 0xFFFFFFFFu : (1u << (b1 - b0)) - 1u) << b0 : 0u;\n"
      "                if (kept) bits |= mask;\n"
      "                if (il) {\n"
-     "                    uint fresh = mask & ~seen;\n"
-     "                    seen |= mask;\n"
-     // The colour at a level that grows with the step, so a thin neon strip is not
+     // Its own thickness, deeper the further off the sample is (the occlusion's stays):
+     // a far wall's edge hides what lies behind it for more than a few units.
+     "                    float3 Li = normalize(d - V * (a.thickness + 0.05 * w));\n"
+     "                    float2 hi = sd * acos(clamp(float2(dot(L, V), dot(Li, V)), -1.0, 1.0)) - n;\n"
+     "                    hi = 0.5 + 0.5 * sin(clamp(hi, -M_PI_2_F, M_PI_2_F));\n"
+     "                    uint i0 = uint(round(min(hi.x, hi.y) * 32.0)), i1 = uint(round(max(hi.x, hi.y) * 32.0));\n"
+     "                    uint imask = i1 > i0 ? (i1 - i0 >= 32u ? 0xFFFFFFFFu : (1u << (i1 - i0)) - 1u) << i0 : 0u;\n"
+     "                    uint fresh = imask & ~seen;\n"
+     "                    seen |= imask;\n"
+     // Its source at a level that grows with the step, so a thin neon strip is not
      // averaged away up close; fireflies tamed before the sum.
-     "                    if (fresh != 0u) {\n"
-     "                        float3 col = ct.sample(cs, c / a.hsize, level(clamp(log2(len) - 1.0, 0.0, a.il_level))).rgb;\n"
+     "                    if (fresh != 0u && dot(d, N) > 0.0) {\n"
+     "                        float3 col = vol_light(rad, dir, c / a.hsize, clamp(log2(len) - 2.0, 0.0, a.il_level), L);\n"
      "                        got += col / (1.0 + dot(col, luma)) * (float(popcount(fresh)) / 32.0);\n"
      "                    }\n"
      "                }\n"
@@ -3202,17 +3607,18 @@ static NSString *const ao_source =
      "                    constant AOP &a [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (any(gid >= uint2(a.hsize))) return;\n"
      "    float3 g; float4 e;\n"
-     "    vis.write(float4(trace(a, zt, z1, z2, z3, z4, zt, int2(gid), false, g, e)), gid); }\n"
+     "    vis.write(float4(trace(a, zt, z1, z2, z3, z4, zt, zt, int2(gid), false, g, e)), gid); }\n"
      "kernel void ao_main_il(texture2d<float> zt [[texture(0)]], texture2d<float> z1 [[texture(1)]],\n"
      "                       texture2d<float> z2 [[texture(2)]], texture2d<float> z3 [[texture(3)]],\n"
-     "                       texture2d<float> z4 [[texture(4)]], texture2d<float> ct [[texture(5)]],\n"
+     "                       texture2d<float> z4 [[texture(4)]], texture3d<float> rad [[texture(5)]],\n"
+     "                       texture3d<float> dir [[texture(9)]],\n"
      "                       texture2d<float, access::write> vis [[texture(6)]],\n"
      "                       texture2d<float, access::write> il [[texture(7)]],\n"
      "                       texture2d<float, access::write> edges [[texture(8)]],\n"
      "                       constant AOP &a [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (any(gid >= uint2(a.hsize))) return;\n"
      "    float3 g; float4 e;\n"
-     "    vis.write(float4(trace(a, zt, z1, z2, z3, z4, ct, int2(gid), true, g, e)), gid);\n"
+     "    vis.write(float4(trace(a, zt, z1, z2, z3, z4, rad, dir, int2(gid), true, g, e)), gid);\n"
      "    il.write(float4(g, 1.0), gid), edges.write(float4(pack_edges(e)), gid); }\n"
      // Depth-aware 4x4 average: covers one tile of the pattern. Output: occlusion, depth.
      "fragment float2 ao_blur(V in [[stage_in]], texture2d<float> ao [[texture(0)]], texture2d<float> zt [[texture(1)]],\n"
@@ -3228,41 +3634,6 @@ static NSString *const ao_source =
      "            sum += ao.read(q).x * w, wsum += w;\n"
      "        }\n"
      "    return float2(sum / wsum, z); }\n"
-     // Under TAA: blended with last frame's (hist, followed back along the camera's motion
-     // vectors mv, full resolution), kept within the 3x3 neighbourhood's range (a little
-     // wider), and at least within this frame's noise: the spread of the unfiltered
-     // occlusion (raw) over the filter's 4x4 tile. The filtered result moves with the
-     // turning pattern by more than its neighbours differ, so the range alone threw last
-     // frame's away and the occlusion flickered. Last frame's is dropped where its depth
-     // there differs (something moved in or out from behind). Output: occlusion, depth.
-     "fragment float2 ao_history(V in [[stage_in]], texture2d<float> cur [[texture(0)]], texture2d<float> hist [[texture(1)]],\n"
-     "                           texture2d<float> mv [[texture(2)]], texture2d<float> raw [[texture(3)]],\n"
-     "                           constant AOP &a [[buffer(0)]]) {\n"
-     "    int2 p = int2(in.pos.xy), hs = int2(a.hsize) - 1;\n"
-     "    float2 c = cur.read(uint2(p)).xy;\n"
-     "    if (c.y <= 0.0) return c;\n"
-     "    float lo = c.x, hi = c.x;\n"
-     "    for (int j = -1; j <= 1; j++)\n"
-     "        for (int i = -1; i <= 1; i++) {\n"
-     "            float v = cur.read(uint2(clamp(p + int2(i, j), int2(0), hs))).x;\n"
-     "            lo = min(lo, v), hi = max(hi, v);\n"
-     "        }\n"
-     "    float m1 = 0.0, m2 = 0.0;\n"
-     "    for (int j = -2; j < 2; j++)\n"
-     "        for (int i = -2; i < 2; i++) {\n"
-     "            float v = raw.read(uint2(clamp(p + int2(i, j), int2(0), hs))).x;\n"
-     "            m1 += v, m2 += v * v;\n"
-     "        }\n"
-     "    m1 /= 16.0;\n"
-     "    float sd = sqrt(max(m2 / 16.0 - m1 * m1, 0.0));\n"
-     "    lo = min(lo, c.x - sd), hi = max(hi, c.x + sd);\n"
-     "    float2 m = mv.read(uint2(min(p * 2, int2(mv.get_width(), mv.get_height()) - 1))).xy;\n"
-     "    float2 q = (in.pos.xy / a.hsize + m) * a.hsize;\n"
-     "    if (any(q < 0.0) || any(q >= a.hsize)) return c;\n"
-     "    float2 h = hist.read(uint2(q)).xy;\n"
-     "    if (abs(h.y - c.y) > 0.1 * c.y) return c;\n"
-     "    float ext = (hi - lo) * 0.25;\n"
-     "    return float2(mix(clamp(h.x, lo - ext, hi + ext), c.x, 0.1), c.y); }\n"
      // To full resolution: the four half-resolution pixels around (occlusion, depth), each
      // weighted by how close its depth is to this pixel's (dt, the depth buffer), as the
      // bounced light's ssil_upscale, so a wall's occlusion does not spill onto the outline
@@ -3287,18 +3658,48 @@ static NSString *const ao_source =
      // In the game's next pass on the back buffer: the image (read back, dst) times the
      // full-resolution occlusion. With glow, bright pixels (their brightest channel from 0.7
      // up to 1) are left as they are: lamps, neon and lit signs give off their own light.
+     // People take only a.people of it: the reach (64 units) is several times a head, so at
+     // full strength the hair, collar and shoulders shaded the whole face.
      "fragment float4 ao_apply(V in [[stage_in]], float4 dst [[color(0)]], texture2d<float> ao [[texture(0)]],\n"
-     "                         constant AOP &a [[buffer(0)]]) {\n"
-     "    float o = mix(1.0, pow(ao.read(uint2(in.pos.xy)).x, a.power), a.strength);\n"
+     "                         texture2d<float> info [[texture(1)]], constant AOP &a [[buffer(0)]]) {\n"
+     "    float s = a.people < 1.0 && info.read(uint2(in.pos.xy)).w < -0.5 ? a.strength * a.people : a.strength;\n"
+     "    float o = mix(1.0, pow(ao.read(uint2(in.pos.xy)).x, a.power), s);\n"
      "    o = mix(o, 1.0, a.glow * smoothstep(0.7, 1.0, max(dst.r, max(dst.g, dst.b))));\n"
      "    return float4(dst.rgb * o, dst.a); }\n"
-     "fragment float4 ao_show(V in [[stage_in]], texture2d<float> ao [[texture(0)]], constant AOP &a [[buffer(0)]]) {\n"
-     "    float o = mix(1.0, pow(ao.read(uint2(in.pos.xy)).x, a.power), a.strength);\n"
-     "    return float4(o, o, o, 1.0); }\n";
+     "fragment float4 ao_show(V in [[stage_in]], texture2d<float> ao [[texture(0)]], texture2d<float> info [[texture(1)]],\n"
+     "                        constant AOP &a [[buffer(0)]]) {\n"
+     "    float s = a.people < 1.0 && info.read(uint2(in.pos.xy)).w < -0.5 ? a.strength * a.people : a.strength;\n"
+     "    float o = mix(1.0, pow(ao.read(uint2(in.pos.xy)).x, a.power), s);\n"
+     "    return float4(o, o, o, 1.0); }\n"
+     // FSR 3's reactive mask (fsr3_native.inc) with the occlusion's change: last frame's
+     // darkening where this pixel was (moved by the motion vectors) against the range of this
+     // frame's around it; past a little difference FSR 3 leans less on its history there, so
+     // a character's occlusion moving over a floor that stays still leaves no trail. With
+     // `seen` (has_seen 1): the see-through draws' mask, kept where larger.
+     "kernel void ao_react(texture2d<float> now [[texture(0)]], texture2d<float> before [[texture(1)]],\n"
+     "                     texture2d<float> mv [[texture(2)]], texture2d<float> seen [[texture(3)]],\n"
+     "                     texture2d<float, access::write> out [[texture(4)]], constant AOP &a [[buffer(0)]],\n"
+     "                     constant float &has_seen [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {\n"
+     "    int2 sz = int2(out.get_width(), out.get_height());\n"
+     "    if (any(int2(gid) >= sz)) return;\n"
+     "    float r = has_seen > 0.0 ? seen.read(gid).x : 0.0;\n"
+     "    float2 q = float2(gid) + 0.5 + mv.read(gid).xy * float2(sz);\n"
+     "    if (all(q >= 0.0) && all(q < float2(sz))) {\n"
+     "        float lo = 1.0, hi = 0.0;\n"
+     "        for (int j = -1; j <= 1; j++)\n"
+     "            for (int i = -1; i <= 1; i++) {\n"
+     "                float o = mix(1.0, pow(now.read(uint2(clamp(int2(gid) + int2(i, j), int2(0), sz - 1))).x, a.power), a.strength);\n"
+     "                lo = min(lo, o), hi = max(hi, o);\n"
+     "            }\n"
+     "        constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
+     "        float b = mix(1.0, pow(before.sample(s, q / float2(sz)).x, a.power), a.strength);\n"
+     "        r = max(r, saturate((max(b - hi, lo - b) - 0.015) * 20.0));\n"
+     "    }\n"
+     "    out.write(float4(r), gid); }\n";
 
 // kind 0: view depth (from the depth buffer); 1: occlusion (ao_occlusion);
 // 2: filter; 3: multiply into the image; 4: show the occlusion alone; 5: a smaller copy of the view depth;
-// 6: the blend with last frame's; 7: to full resolution. (1: the occlusion itself, a kernel: ao_kernel.)
+// 7: to full resolution. (1: the occlusion itself, a kernel: ao_kernel.)
 // Kinds 3 and 4 draw in the game's pass, with its depth attachment (`depth`).
 static id<MTLLibrary> ao_library(void)
 {
@@ -3336,7 +3737,7 @@ static id<MTLRenderPipelineState> ao_pipeline(int kind, MTLPixelFormat color, MT
     NSString *key = [NSString stringWithFormat:@"%d/%lu/%lu", kind, (unsigned long)color, (unsigned long)depth];
     id<MTLRenderPipelineState> p = cache[key];
     if (p) return p;
-    static NSString *const names[] = {@"ao_depth", @"", @"ao_blur", @"ao_apply", @"ao_show", @"ao_mip", @"ao_history", @"ao_up"};
+    static NSString *const names[] = {@"ao_depth", @"", @"ao_blur", @"ao_apply", @"ao_show", @"ao_mip", @"", @"ao_up"};
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = [lib newFunctionWithName:@"ao_vs"];
     d.fragmentFunction = [lib newFunctionWithName:names[kind]];
@@ -3401,20 +3802,26 @@ static void note_projection(const float r8[4], const float r9[4], const float r1
         float l = sqrtf(rows[i][0] * rows[i][0] + rows[i][1] * rows[i][1] + rows[i][2] * rows[i][2]);
         for (int k = 0; k < 4; k++) view_rows[i][k] = l > 0 ? rows[i][k] / l : 0;
     }
+    // Draws before this one (the 3D sky's) may have asked for the lights with the last
+    // frame's camera: worked out again with this one's, else what is rebuilt from the
+    // depth (the live lamps' rays) is a frame behind and, while the camera moves, sits
+    // inside the surfaces.
+    view_lights_frame = ~0ul;
 }
 
 // A texture for post_run, kept between frames (half resolution but for the copy of the
 // world view).
 static id<MTLTexture> ao_texture(int i, MTLPixelFormat pf, NSUInteger w, NSUInteger h)
 {
-    static id<MTLTexture> t[29];
+    static id<MTLTexture> t[31];
     if (!t[i] || t[i].width != w || t[i].height != h || t[i].pixelFormat != pf) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:w height:h
                                                                                  mipmapped:NO];
-        // The traces' kernels write 1, 9, 15 and 25 (post_traces); writable textures may not
-        // be kept compressed, so only those.
+        // The traces' kernels write 1, 9, 15, 21 and 25 (post_traces), the traced reflections 4
+        // and 6 (rtr_run), the haze's fog_up 29; writable textures may not be kept
+        // compressed, so only those.
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
-                   (i == 1 || i == 9 || i == 15 || i == 25 ? MTLTextureUsageShaderWrite : 0);
+                   (i == 1 || i == 9 || i == 15 || i == 21 || i == 25 || i == 4 || i == 6 || i == 29 ? MTLTextureUsageShaderWrite : 0);
         td.storageMode = MTLStorageModePrivate;
         t[i] = [mtl newTextureWithDescriptor:td];
     }
@@ -3469,6 +3876,11 @@ static void ao_depth_copies(id<MTLTexture> z, const struct ao_params *a)
     }
 }
 
+// The bounced light's source (ssil_picture, ssil_vol_texture): its light, its facing, and
+// each texel's facing and depth.
+#define SSIL_LEVELS 5
+static id<MTLTexture> ssil_volume[3];
+
 // The occlusion into `raw` from the half-resolution view depth z and its smaller copies
 // (ao_depth_copies, made before); with a picture (ssil_color) also the bounced light into
 // `il` and its depth edges. In post_traces' encoder.
@@ -3479,6 +3891,7 @@ static void ao_occlusion(BLCompute *c, id<MTLTexture> raw, id<MTLTexture> z, con
     [c setTexture:z atIndex:0];
     for (int i = 0; i < 4; i++) [c setTexture:ao_mips[i] atIndex:(NSUInteger)i + 1];
     [c setTexture:picture ? picture : z atIndex:5];
+    if (picture) [c setTexture:ssil_volume[1] atIndex:9];
     [c setTexture:raw atIndex:6];
     [c setTexture:il ? il : raw atIndex:7];
     [c setTexture:edges ? edges : raw atIndex:8];
@@ -3493,11 +3906,13 @@ static void ao_occlusion(BLCompute *c, id<MTLTexture> raw, id<MTLTexture> z, con
 // view's shaders also write how much their cubemaps added and how much a white one would
 // (reflection info, d3d_shader_variant reflection_info), and the trace replaces that
 // share of the cubemap with what the screen shows where the reflected ray meets it.
-// Three passes after the ambient occlusion's view depth (half resolution): the trace,
-// 24 steps along the reflected ray from the depth's normal, denser near the start and
-// offset by interleaved gradient noise, then 5 halvings, with hits on the backs of
-// surfaces dropped; a filter that blurs more the further the ray went (sharp where things
-// touch the surface, soft further off) and keeps to similar depths; and, at full
+// Passes after the ambient occlusion's view depth (half resolution): the trace, one ray a
+// pixel drawn from the surface's GGX lobe (ray_dir: a mirror's on a smooth surface,
+// spread on a rough one), walked through a pyramid of the depth (ssr_hiz) to where it
+// meets something, as far as the screen's edge, with hits on the backs of surfaces
+// dropped; under TAA, the blend with last frame's, following the reflected point; a
+// filter over the reflection's footprint (sharp where things touch the surface, soft
+// further off and on rough surfaces) that keeps to the surface's plane; and, at full
 // resolution in the game's next pass on the back buffer, post_apply: a copy of the world
 // view plus the reflections, upsampled from the reflective half-resolution pixels only. Elsewhere (off screen,
 // behind things) the cubemap stays. Both are stronger at grazing angles (Schlick's
@@ -3517,17 +3932,43 @@ struct ssr_params {
     float fog, skin;         // add the volumetric light (fog_run); use the scattered skin (skin_run)
     float bloom, exposure;   // add the glow this much (bloom_run); scale by the eye's exposure (1; 2 show it)
     float ssil, ssil_show;   // add the bounced light this much (ssil_run); show it alone
-    float probes;            // 1: the light probes light the characters (gi_frame), which then take none
     float peak;              // the brightest the tone map goes, in the game's colours (1; HDR: hdr_peak)
     float wet;               // 1: wet_run's results this frame (the rain effects section)
-    float glare, pad;        // add the lamps' glare this much (glare_run)
-};
+    float glare;             // add the lamps' glare this much (glare_run)
+    float frame;             // turns the rays' noise each frame (under TAA; 0 without)
+    float gi;                // 1: the global illumination (gi_run) lights the world; 2: shown alone
+    float gi_ambient;        // the game's own light kept under it (BL_GI_AMBIENT)
+} __attribute__((aligned(8)));  // as the shader's, which starts with a float2
+
+// The reflected ray's direction (ssr_trace, rtr_trace) from the view direction D, the
+// surface's facing N (bumped) and its depth's G, and its roughness (-1 unknown: a
+// mirror's, as glass and the game's own shiny surfaces were made): on a known rough
+// surface one direction a frame drawn from the GGX lobe's visible normals (Dupuy and Benyoub
+// 2023's spherical caps, its far tail trimmed off, which only adds noise), turned by
+// interleaved gradient noise and, under TAA, by the frame (frame), which the blend over
+// frames adds up. A smooth surface's lobe is a mirror's. A direction into the surface
+// is bent along it.
+#define SSR_RAY_SOURCE \
+    "static float3 ray_dir(float3 D, float3 N, float3 G, float rough, float2 px, float frame) {\n" \
+    "    if (rough <= 0.0) { float3 M = reflect(D, N); float mg = dot(M, G); return mg < 0.02 ? normalize(M + (0.02 - mg) * G) : M; }\n" \
+    "    float al = max(rough * rough, 1e-3);\n" \
+    "    float2 u = float2(fract(52.9829189 * fract(dot(px, float2(0.06711056, 0.00583715))) + frame * 0.618034),\n" \
+    "                      fract(52.9829189 * fract(dot(px.yx + 17.0, float2(0.06711056, 0.00583715))) + frame * 0.754878));\n" \
+    "    float3 T = normalize(abs(N.z) < 0.999 ? cross(float3(0.0, 0.0, 1.0), N) : float3(1.0, 0.0, 0.0)), B = cross(N, T);\n" \
+    "    float3 V = -D, wi = float3(dot(V, T), dot(V, B), dot(V, N));\n" \
+    "    float3 ws = normalize(float3(wi.xy * al, max(wi.z, 1e-4)));\n" \
+    "    float phi = 2.0 * M_PI_F * u.x, z = (1.0 - 0.8 * u.y) * (1.0 + ws.z) - ws.z, st = sqrt(saturate(1.0 - z * z));\n" \
+    "    float3 h = float3(st * cos(phi), st * sin(phi), z) + ws;\n" \
+    "    h = normalize(float3(h.xy * al, max(h.z, 1e-4)));\n" \
+    "    float3 R = reflect(D, h.x * T + h.y * B + h.z * N);\n" \
+    "    float rg = dot(R, G);\n" \
+    "    return rg < 0.02 ? normalize(R + (0.02 - rg) * G) : R; }\n"
 
 static NSString *const ssr_source =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
      "struct SP { float2 full, hsize; float p00, p11, strength, max_dist, show, fresnel, blur, tonemap, expand,\n"
-     "            fog, skin, bloom, exposure, ssil, ssil_show, probes, peak, wet, glare, pad; };\n"
+     "            fog, skin, bloom, exposure, ssil, ssil_show, peak, wet, glare, frame, gi, gi_ambient; };\n"
      "struct V { float4 pos [[position]]; };\n"
      "vertex V ssr_vs(uint id [[vertex_id]]) {\n"
      "    V v; float2 t = float2((id << 1) & 2, id & 2); v.pos = float4(t * 2.0 - 1.0, 0.0, 1.0); return v; }\n"
@@ -3549,6 +3990,24 @@ static NSString *const ssr_source =
      "static float2 project(constant SP &a, float3 q) {\n"
      "    return float2((q.x * a.p00 / q.z + 1.0) * 0.5 * a.hsize.x, (1.0 - q.y * a.p11 / q.z) * 0.5 * a.hsize.y); }\n"
      "static float ign(float2 p) { return fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715)))); }\n"
+     SSR_RAY_SOURCE
+     // The depth pyramid the trace walks (ssr_hiz0, ssr_hiz): level 0 one over the
+     // half-resolution view depth (0 the sky), each next level the largest (nearest) of
+     // each 2x2 below it, 3 wide at an odd edge so the last cell covers the leftover pixels.
+     "kernel void ssr_hiz0(texture2d<float> zt [[texture(0)]], texture2d<float, access::write> o [[texture(1)]],\n"
+     "                     uint2 g [[thread_position_in_grid]]) {\n"
+     "    if (g.x >= o.get_width() || g.y >= o.get_height()) return;\n"
+     "    float w = zt.read(g).x;\n"
+     "    o.write(float4(w > 0.0 ? 1.0 / w : 0.0), g); }\n"
+     "kernel void ssr_hiz(texture2d<float> src [[texture(0)]], texture2d<float, access::write> o [[texture(1)]],\n"
+     "                    uint2 g [[thread_position_in_grid]]) {\n"
+     "    if (g.x >= o.get_width() || g.y >= o.get_height()) return;\n"
+     "    uint2 sm = uint2(src.get_width(), src.get_height());\n"
+     "    uint ex = g.x + 1u == o.get_width() && (sm.x & 1u) ? 3u : 2u, ey = g.y + 1u == o.get_height() && (sm.y & 1u) ? 3u : 2u;\n"
+     "    float m = 0.0;\n"
+     "    for (uint j = 0; j < ey; j++)\n"
+     "        for (uint i = 0; i < ex; i++) m = max(m, src.read(min(g * 2u + uint2(i, j), sm - 1u)).x);\n"
+     "    o.write(float4(m), g); }\n"
      // c: the colour where the ray meets the picture, times the confidence; the confidence
      // (-1: not reflective). aux: how far the ray went (half-resolution pixels; 1e4 no hit),
      // and the Fresnel factor.
@@ -3564,7 +4023,7 @@ static NSString *const ssr_source =
      "fragment TOut ssr_trace(V in [[stage_in]], texture2d<float> zt [[texture(0)]], texture2d<float> info [[texture(1)]],\n"
      "                        texture2d<float> color [[texture(2)]], texture2d<float> surf [[texture(3)]],\n"
      "                        texture2d<float> wetn [[texture(4)]], texture2d<float> wetm [[texture(5)]],\n"
-     "                        constant SP &a [[buffer(0)]]) {\n"
+     "                        texture2d<float> hz [[texture(6)]], constant SP &a [[buffer(0)]]) {\n"
      "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
      "    TOut o; o.c = float4(0.0, 0.0, 0.0, -1.0); o.aux = float4(1e4, 1.0, 0.0, -1.0);\n"
      "    int2 p = int2(in.pos.xy);\n"
@@ -3572,12 +4031,12 @@ static NSString *const ssr_source =
      "    bool wet = false;\n"
      "    if (a.wet > 0.0) wn = wetn.read(uint2(p)), wet = wetm.read(uint2(p)).x > 0.01;\n"
      "    if (zt.read(uint2(p)).x <= 0.0 || (!wet && (a.strength <= 0.0 || info.sample(s, in.pos.xy / a.hsize).w < 0.004))) return o;\n"
-     "    float3 P = vpos(a, zt, p), N = vnormal(a, zt, p, P), D = normalize(P);\n"
+     "    float3 P = vpos(a, zt, p), G = vnormal(a, zt, p, P), N = G, D = normalize(P);\n"
      "    float4 sf = surf.read(uint2(in.pos.xy * float2(surf.get_width(), surf.get_height()) / a.hsize));\n"
      "    if (wet) N = normalize(wn.xyz), o.aux.w = wn.w;\n"
      "    else if (dot(sf.xyz, sf.xyz) > 0.5) N = sf.xyz, o.aux.w = surf_rough(sf.w);\n"
      "    o.c.w = 0.0, o.aux.y = 1.0 + a.fresnel * pow(1.0 - saturate(dot(-D, N)), 5.0);\n"
-     "    float3 R = reflect(D, N);\n"
+     "    float3 R = ray_dir(D, N, G, o.aux.w, in.pos.xy, a.frame);\n"
      "    float len = a.max_dist;\n"
      "    if (R.z < 0.0) len = min(len, (P.z - 4.0) / -R.z);\n"
      "    if (len <= 0.0) return o;\n"
@@ -3589,27 +4048,38 @@ static NSString *const ssr_source =
      "    float dl = length(d);\n"
      "    if (dl * t1 < 2.0) return o;\n"
      "    float iz0 = 1.0 / P.z, iz1 = 1.0 / E.z;\n"
-     // Start half a pixel out; the depth bias keeps the surface from meeting itself.
-     "    float t0 = 0.5 / dl;\n"
-     "    float jitter = ign(in.pos.xy);\n"
-     "    const int STEPS = 24;\n"
-     "    float lo = 0.0, hi = -1.0, prz = P.z;\n"
-     "    for (int i = 0; i < STEPS; i++) {\n"
-     "        float f = (float(i) + jitter) / float(STEPS);\n"
-     "        float t = t0 + (t1 - t0) * f * f;\n"
-     "        float rz = 1.0 / mix(iz0, iz1, t);\n"
-     "        float sz = zt.read(uint2(s0 + d * t)).x;\n"
-     "        float gap = rz - sz;\n"
-     "        if (sz > 0.0 && gap > sz * 0.002 && gap < max(abs(rz - prz) * 2.0, sz * 0.02)) { hi = t; break; }\n"
-     "        lo = t, prz = rz;\n"
+     // The walk through the depth pyramid (hierarchical tracing, as in Uludag's Hi-Z
+     // reflections and McGuire and Mara's screen-space ray marching): one over the depth
+     // changes linearly along the ray on screen, so each cell is passed whole while the
+     // ray stays in front of the nearest thing in it, and looked into a level finer where
+     // it goes behind. It starts a pixel out; the depth bias keeps the surface from meeting
+     // itself. At the finest level a ray behind a pixel by more than its thickness (its
+     // own depth's change across the pixel, at least 3% of the depth) has passed behind
+     // it and goes on.
+     "    float t = 1.0 / dl, hi = -1.0;\n"
+     "    int level = 0, top = int(hz.get_num_mip_levels()) - 1;\n"
+     "    float2 dir_step = step(0.0, d), inv = select(float2(1e30), 1.0 / d, abs(d) > 1e-6);\n"
+     "    for (int i = 0; i < 96 && t < t1; i++) {\n"
+     "        float cs = exp2(float(level));\n"
+     "        int2 cell = int2(floor((s0 + d * t) / cs));\n"
+     "        float2 tx = ((float2(cell) + dir_step) * cs - s0) * inv;\n"
+     "        float te = min(min(abs(d.x) > 1e-6 ? tx.x : 1e30, abs(d.y) > 1e-6 ? tx.y : 1e30), t1);\n"
+     "        uint2 lc = min(uint2(max(cell, int2(0))), uint2(hz.get_width(uint(level)), hz.get_height(uint(level))) - 1u);\n"
+     "        float izn = hz.read(lc, uint(level)).x * 0.998;\n"
+     "        float izt = mix(iz0, iz1, t);\n"
+     "        float tz = (izn - iz0) / (iz1 - iz0);\n"
+     "        bool behind = izt < izn;\n"
+     "        if (behind || (iz1 < iz0 && tz < te)) {\n"
+     "            if (!behind) t = max(t, tz);\n"
+     "            if (level > 0) { level--; continue; }\n"
+     "            float pz = hz.read(lc, 0u).x;\n"
+     "            float rz = 1.0 / mix(iz0, iz1, t), sz = 1.0 / max(pz, 1e-9);\n"
+     "            float span = abs(1.0 / mix(iz0, iz1, min(te, t1)) - rz);\n"
+     "            if (pz > 0.0 && rz - sz < max(span * 2.0, sz * 0.03)) { hi = t; break; }\n"
+     "            t = te + 0.02 / dl;\n"
+     "        } else t = te + 0.02 / dl, level = min(level + 1, top);\n"
      "    }\n"
      "    if (hi < 0.0) return o;\n"
-     "    for (int i = 0; i < 5; i++) {\n"
-     "        float t = 0.5 * (lo + hi);\n"
-     "        float rz = 1.0 / mix(iz0, iz1, t);\n"
-     "        float sz = zt.read(uint2(s0 + d * t)).x;\n"
-     "        if (sz > 0.0 && rz - sz > sz * 0.002) hi = t; else lo = t;\n"
-     "    }\n"
      "    int2 q = int2(s0 + d * hi);\n"
      // A ray going the way the surface it meets faces came from behind it.
      "    float3 H = vpos(a, zt, q);\n"
@@ -3620,34 +4090,56 @@ static NSString *const ssr_source =
      "    o.c = float4(color.sample(s, uv).rgb * conf, conf);\n"
      "    o.aux.x = dl * hi, o.aux.z = length(H - P);\n"
      "    return o; }\n"
+     // The filter, after the blend over frames: 5 by 5 taps over the reflection's footprint,
+     // the GGX lobe's spread over the ray's length (ax.x: in half-resolution pixels) and
+     // the ray's own blur (BL_SSR_BLUR), wider the rougher, squeezed across the surface's
+     // slope on screen as the surface is (a floor seen low is blurred less up and down).
+     // Each tap counts by how near it lies to this pixel's plane and how alike its
+     // roughness is, and less the brighter it is, so a lone bright hit does not spread; this
+     // pixel is kept within its taps' range.
      "fragment float4 ssr_blur(V in [[stage_in]], texture2d<float> ssr [[texture(0)]], texture2d<float> zt [[texture(1)]],\n"
      "                         texture2d<float> aux [[texture(2)]], constant SP &a [[buffer(0)]]) {\n"
      "    int2 p = int2(in.pos.xy), hs = int2(a.hsize) - 1;\n"
      "    float z = zt.read(uint2(p)).x;\n"
-     "    if (z <= 0.0 || ssr.read(uint2(p)).w < 0.0) return float4(0.0, 0.0, 0.0, -1.0);\n"
-     // 5 by 5 taps, spaced out for the wider blurs.
+     "    float4 c = ssr.read(uint2(p));\n"
+     "    if (z <= 0.0 || c.w < 0.0) return float4(0.0, 0.0, 0.0, -1.0);\n"
      "    float4 ax = aux.read(uint2(p));\n"
-     "    float sigma = clamp(ax.x * a.blur, 0.4, 2.0);\n"
-     // Rougher surfaces blur more (their roughness from the PBRify map, when known).
-     "    if (ax.w >= 0.0) sigma = clamp(sigma * (0.25 + 2.5 * ax.w), 0.4, 3.0);\n"
-     "    int step = sigma > 1.3 ? 2 : 1;\n"
-     "    float k = -0.5 / (sigma * sigma);\n"
-     "    float4 sum = 0.0;\n"
+     "    float r = max(ax.w, 0.0), al = r * r, len = ax.x < 1e4 ? ax.x : 20.0;\n"
+     "    float sigma = clamp(len * (a.blur + 0.6 * al) + 2.0 * al, 0.4, ax.w < 0.0 ? 2.0 : 8.0);\n"
+     "    float3 P = vpos(a, zt, p), N = vnormal(a, zt, p, P);\n"
+     "    float2 e = float2(N.x, -N.y);\n"
+     "    float el = length(e);\n"
+     "    e = el > 0.05 ? e / el : float2(0.0);\n"
+     "    float squeeze = 1.0 - clamp(abs(dot(N, normalize(P))), 0.25, 1.0);\n"
+     "    float sp = max(1.0, sigma * 0.5), k = -0.5 / (sigma * sigma);\n"
+     "    float4 sum = 0.0, lo = float4(1e30), hi = float4(-1e30);\n"
      "    float wsum = 0.0;\n"
      "    for (int j = -2; j <= 2; j++)\n"
      "        for (int i = -2; i <= 2; i++) {\n"
-     "            int2 o = int2(i, j) * step;\n"
-     "            uint2 q = uint2(clamp(p + o, int2(0), hs));\n"
-     "            float4 v = ssr.read(q);\n"
-     "            if (v.w < 0.0) continue;\n"
-     "            float w = exp(-abs(zt.read(q).x - z) * 20.0 / z + float(o.x * o.x + o.y * o.y) * k);\n"
+     "            float2 o = float2(i, j) * sp;\n"
+     "            float2 os = o - e * dot(o, e) * squeeze;\n"
+     "            int2 q = clamp(p + int2(round(os)), int2(0), hs);\n"
+     "            float4 v = ssr.read(uint2(q));\n"
+     "            if (v.w < 0.0 || zt.read(uint2(q)).x <= 0.0) continue;\n"
+     "            float pd = abs(dot(vpos(a, zt, q) - P, N)) / P.z * 32.0;\n"
+     "            float rq = aux.read(uint2(q)).w;\n"
+     "            rq = max(rq, 0.0);\n"
+     "            float w = exp(dot(o, o) * k - pd * pd - abs(rq - r) * 8.0) / (1.0 + dot(v.rgb, float3(0.299, 0.587, 0.114)));\n"
+     "            if (i != 0 || j != 0) lo = min(lo, v), hi = max(hi, v);\n"
      "            sum += v * w, wsum += w;\n"
      "        }\n"
+     "    if (hi.w >= 0.0) {\n"
+     "        float4 cc = clamp(c, lo, hi);\n"
+     "        float wc = 1.0 / (1.0 + dot(c.rgb, float3(0.299, 0.587, 0.114)));\n"
+     "        sum += (cc - c) * wc;\n"
+     "    }\n"
      "    return sum / max(wsum, 1e-5); }\n"
-     // Under TAA (post_run): the filtered reflections blended with last frame's. The
-     // history is kept within the 3x3 neighbourhood's range (a little wider), so it
-     // follows when the reflection really changes but not when a thin thing is hit one
-     // frame and missed the next. Last frame's place is that of the reflected point (as
+     // Under TAA (post_run): the trace's reflections blended with last frame's blend,
+     // before the filter. The history is kept within the 3x3 neighbourhood's mean and
+     // spread (variance clipping, Salvi 2016), wider on rougher surfaces, whose sampled
+     // rays are noisy, so it follows when the reflection really changes and drops what no
+     // longer fits; rougher surfaces also keep more of it (up to about 25 frames, a mirror
+     // about 7). Last frame's place is that of the reflected point (as
      // in AMD's FidelityFX SSSR): what a surface reflects appears behind it, as far again
      // as the ray went (the 3x3's average of the hits' lengths), on the same view ray, and
      // moves with the camera as that point would, not as the surface does. SSRH holds the
@@ -3662,13 +4154,13 @@ static NSString *const ssr_source =
      "    int2 p = int2(in.pos.xy), hs = int2(a.hsize) - 1;\n"
      "    float4 c = cur.read(uint2(p));\n"
      "    if (c.w < 0.0) return c;\n"
-     "    float4 lo = c, hi = c;\n"
-     "    float len = 0.0, n = 0.0;\n"
+     "    float4 m1 = 0.0, m2 = 0.0;\n"
+     "    float len = 0.0, n = 0.0, nv = 0.0;\n"
      "    for (int j = -1; j <= 1; j++)\n"
      "        for (int i = -1; i <= 1; i++) {\n"
      "            uint2 q = uint2(clamp(p + int2(i, j), int2(0), hs));\n"
      "            float4 v = cur.read(q);\n"
-     "            if (v.w >= 0.0) lo = min(lo, v), hi = max(hi, v);\n"
+     "            if (v.w >= 0.0) m1 += v, m2 += v * v, nv += 1.0;\n"
      "            float l = aux.read(q).z;\n"
      "            if (l > 0.0) len += l, n += 1.0;\n"
      "        }\n"
@@ -3684,8 +4176,11 @@ static NSString *const ssr_source =
      "    if (any(q < 0.0) || any(q >= a.hsize)) return c;\n"
      "    float4 h = hist.read(uint2(q));\n"
      "    if (h.w < 0.0) return c;\n"
-     "    float4 ext = (hi - lo) * 0.25;\n"
-     "    return mix(clamp(h, lo - ext, hi + ext), c, 0.1); }\n"
+     "    float rough = aux.read(uint2(p)).w;\n"
+     "    rough = max(rough, 0.0);\n"
+     "    m1 /= nv;\n"
+     "    float4 sd = sqrt(max(m2 / nv - m1 * m1, 0.0)) * (1.25 + 2.0 * rough);\n"
+     "    return mix(clamp(h, m1 - sd, m1 + sd), c, mix(0.15, 0.04, saturate(rough * 1.6))); }\n"
      // The filmic tone map (a published SDR curve and chroma handling):
      // frame buffer 1.0 is 100 nits, paper white 250 nits. The curve maps each channel
      // (toe, linear section, exponential shoulder); the result's intensity in ICtCp is kept,
@@ -3800,6 +4295,13 @@ static NSString *const ssr_source =
      "    return float4(o, 1.0); }\n"
      // Full resolution, in the game's next pass on the back buffer: the world view again,
      // with the reflections in place of that share of the cubemaps.
+     // The world view to light units and back (as gi_source's, which says why).
+     "static float3 gi_expand(float3 c) {\n"
+     "    float3 l = saturate(select(pow((max(c, 0.0) + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045));\n"
+     "    return l / (1.05 - l); }\n"
+     "static float3 gi_compress(float3 e) {\n"
+     "    float3 l = 1.05 * e / (1.0 + max(e, 0.0));\n"
+     "    return select(1.055 * pow(l, 1.0 / 2.4) - 0.055, l * 12.92, l <= 0.0031308); }\n"
      "static float3 picture(texture2d<float> base, texture2d<float> info, texture2d<float> skin, float sk, int2 q) {\n"
      "    return sk > 0.0 && info.read(uint2(q)).w < -0.5 ? skin.read(uint2(q)).rgb : base.read(uint2(q)).rgb; }\n"
      "fragment float4 post_apply(V in [[stage_in]], texture2d<float> base [[texture(0)]], texture2d<float> info [[texture(1)]],\n"
@@ -3808,14 +4310,29 @@ static NSString *const ssr_source =
      "                           texture2d<float> glow [[texture(6)]], texture2d<float> bounce [[texture(7)]],\n"
      "                           texture2d<float> alb [[texture(8)]], texture2d<float> wetn [[texture(9)]],\n"
      "                           texture2d<float> wetm [[texture(10)]], texture2d<float> glaret [[texture(11)]],\n"
-     "                           texture2d<float> wetg [[texture(12)]], constant SP &a [[buffer(0)]],\n"
-     "                           constant float *eye [[buffer(1)]]) {\n"
+     "                           texture2d<float> wetg [[texture(12)]], texture2d<float> git [[texture(13)]],\n"
+     "                           constant SP &a [[buffer(0)]], constant float *eye [[buffer(1)]]) {\n"
      "    int2 p = int2(in.pos.xy);\n"
      "    float4 c = base.read(uint2(p));\n"
      // Characters' pixels come from the scattered skin picture (in red for the options'
      // "show"). (Without reflections or skin the info texture is not bound.)
      "    float3 col = picture(base, info, skin, a.skin, p);\n"
      "    if (a.skin > 1.5 && info.read(uint2(p)).w < -0.5) col = float3(1.0, 0.1, 0.1);\n"
+     // The global illumination (gi_run), in light units: the picture less the game's flat
+     // light, which the gather gives back from where it comes, plus the gathered light times
+     // the surface's colour; what lay past white (HDR) stays on top. The flat light is the
+     // light a pixel has (the picture over its colour) up to 0.3, of which BL_GI_AMBIENT
+     // stays, so the shadows give theirs up and the lit places keep their lamps' light.
+     // Characters (skinned, the surfaces' colour's alpha 1, or 0.15 glowing) keep all of
+     // theirs: the game lights them from its lights as they stand, not with flat light the
+     // gather stands for, and without it they went near black. "show": the light alone, on grey.
+     "    if (a.gi > 0.0) {\n"
+     "        float4 g = git.read(uint2(p)), ab = alb.read(uint2(p));\n"
+     "        float3 al = pow(saturate(ab.rgb), 2.2), e = gi_expand(col);\n"
+     "        bool chr = ab.a > 0.9 || abs(ab.a - 0.15) < 0.012;\n"
+     "        if (!chr) e -= (1.0 - a.gi_ambient) * g.a * min(e, al * 0.3);\n"
+     "        col = a.gi > 1.5 ? gi_compress(g.rgb * 0.5) : gi_compress(e + g.rgb * al) + max(col - 1.0, 0.0);\n"
+     "    }\n"
      "    constexpr sampler wls(filter::linear, address::clamp_to_edge);\n"
      "    float2 wm = 0.0;\n"
      "    if (a.wet > 0.0 && info.read(uint2(p)).w > -0.5) wm = wetm.sample(wls, (float2(p) + 0.5) / a.full).xy;\n"
@@ -3858,12 +4375,11 @@ static NSString *const ssr_source =
      "            col = col * (1.0 - wm.x * (0.35 + 0.15 * wm.y)) + max(R * r.rgb, wm.x * wetg.sample(wls, uv).rgb);\n"
      "        }\n"
      "    }\n"
-     // The bounced light (ssil_run) on the surface's own colour (albedo_texture). Not on
-     // characters when the light probes light them: theirs is the light from all round,
-     // where the screen's leaves out what is behind the camera and changes as it turns.
+     // Dry hard ground's faint lamp glints (wet_main, a.sheen); the wet ground's are above.
+     "    if (a.wet > 0.0 && wm.x <= 0.01 && a.show <= 0.0) col += wetg.sample(wls, (float2(p) + 0.5) / a.full).rgb;\n"
+     // The bounced light (ssil_run) on the surface's own colour (albedo_texture).
      "    if (a.ssil > 0.0 || a.ssil_show > 0.0) {\n"
      "        float3 b = bounce.read(uint2(p)).rgb;\n"
-     "        if (a.probes > 0.5 && info.read(uint2(p)).w < -0.5) b = 0.0;\n"
      "        col = a.ssil_show > 1.5 ? alb.read(uint2(p)).rgb : a.ssil_show > 0.0 ? b : col + a.ssil * b * alb.read(uint2(p)).rgb;\n"
      "    }\n"
      "    if (a.fog > 0.0) {\n"
@@ -3902,16 +4418,22 @@ static NSString *const ssr_source =
 // 2: post_apply, in the game's pass with its depth attachment (`depth`); 4: the blend
 // with last frame's reflections under TAA.
 #define SSR_AUX_FORMAT MTLPixelFormatRGBA16Float
-static id<MTLRenderPipelineState> ssr_pipeline(int kind, MTLPixelFormat color, MTLPixelFormat depth)
+static id<MTLLibrary> ssr_library(void)
 {
-    static NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *cache;
     static id<MTLLibrary> lib;
-    if (!cache) {
-        cache = [NSMutableDictionary new];
+    if (!lib) {
         NSError *error = nil;
         lib = [mtl newLibraryWithSource:ssr_source options:nil error:&error];
         if (!lib) bl_fatal("reflection shader: %s", error.localizedDescription.UTF8String);
     }
+    return lib;
+}
+
+static id<MTLRenderPipelineState> ssr_pipeline(int kind, MTLPixelFormat color, MTLPixelFormat depth)
+{
+    static NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *cache;
+    id<MTLLibrary> lib = ssr_library();
+    if (!cache) cache = [NSMutableDictionary new];
     NSString *key = [NSString stringWithFormat:@"%d/%lu/%lu", kind, (unsigned long)color, (unsigned long)depth];
     id<MTLRenderPipelineState> p = cache[key];
     if (p) return p;
@@ -3932,6 +4454,38 @@ static id<MTLRenderPipelineState> ssr_pipeline(int kind, MTLPixelFormat color, M
 
 // The trace's surface facing (surface_texture this frame, or an empty one).
 static id<MTLTexture> ssr_surface;
+
+// The depth pyramid ssr_trace walks (ssr_hiz0, ssr_hiz), from the half-resolution view
+// depth z: one over the depth, then the nearest of each 2x2, down to a few pixels.
+static id<MTLTexture> ssr_hiz;
+static void ssr_hiz_build(id<MTLTexture> z)
+{
+    static id<MTLTexture> views[16];
+    static id<MTLComputePipelineState> k0, k1;
+    if (!ssr_hiz || ssr_hiz.width != z.width || ssr_hiz.height != z.height) {
+        NSUInteger levels = 1, m = MAX(z.width, z.height);
+        while ((m >> levels) >= 4 && levels < 16) levels++;
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+                                                                                      width:z.width height:z.height mipmapped:YES];
+        td.mipmapLevelCount = levels;
+        td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        td.storageMode = MTLStorageModePrivate;
+        ssr_hiz = [mtl newTextureWithDescriptor:td];
+        for (NSUInteger l = 0; l < levels; l++)
+            views[l] = [ssr_hiz newTextureViewWithPixelFormat:MTLPixelFormatR32Float textureType:MTLTextureType2D
+                                                       levels:NSMakeRange(l, 1) slices:NSMakeRange(0, 1)];
+    }
+    kernel_of(ssr_library(), @"ssr_hiz0", &k0), kernel_of(ssr_library(), @"ssr_hiz", &k1);
+    BLCompute *e = stat_compute("ssr_hiz");
+    for (NSUInteger l = 0; l < ssr_hiz.mipmapLevelCount; l++) {
+        NSUInteger w = views[l].width, h = views[l].height;
+        [e setComputePipelineState:l ? k1 : k0];
+        [e setTexture:l ? views[l - 1] : z atIndex:0];
+        [e setTexture:views[l] atIndex:1];
+        [e dispatchThreadgroups:MTLSizeMake((w + 7) / 8, (h + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    }
+    [e endEncoding];
+}
 static id<MTLTexture> wet_normals, wet_amounts, wet_glints;  // the rain effects section's (wet_run)
 
 // ssr_history's SSRH: the TAA's reprojection (set by taa_motion) and the depth's alpha and beta.
@@ -3959,14 +4513,15 @@ static void ssr_pass(int kind, id<MTLTexture> target, id<MTLTexture> target2, id
         [e setFragmentTexture:ssr_surface atIndex:3];
         [e setFragmentTexture:a->wet > 0 ? wet_normals : ssr_surface atIndex:4];
         [e setFragmentTexture:a->wet > 0 ? wet_amounts : ssr_surface atIndex:5];
+        [e setFragmentTexture:ssr_hiz atIndex:6];
     }
     [e setFragmentBytes:a length:sizeof *a atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
 }
 
-// The blend with last frame's reflections (ssr_history) into `next`: the filtered
-// reflections `cur`, last frame's `prev`, the camera's motion vectors `mv`, and the view
+// The blend with last frame's reflections (ssr_history) into `next`: this frame's
+// trace `cur`, last frame's blend `prev`, the camera's motion vectors `mv`, and the view
 // depth and trace's aux it follows the reflected point by.
 static void ssr_history_run(id<MTLTexture> next, id<MTLTexture> cur, id<MTLTexture> prev, id<MTLTexture> mv,
                             id<MTLTexture> z, id<MTLTexture> aux, const struct ssr_params *a)
@@ -4021,6 +4576,9 @@ static void ssr_history_run(id<MTLTexture> next, id<MTLTexture> cur, id<MTLTextu
 // post_apply's inputs (post_run): the world view, the reflections and their aux, the
 // volumetric light, the scattered skin.
 static id<MTLTexture> post_base, post_ssr, post_aux, post_fog, post_skin;
+static id<MTLTexture> post_gi;  // the global illumination (gi_run)
+static id<MTLTexture> rc_light;  // its light from what glows out of its sight (rc_run), made on frame rc_light_frame
+static unsigned long rc_light_frame = ~0ul;
 
 #define FOG_LIGHTS 24
 struct fog_light { float pos[4], color[4], dir[4], att[4]; };  // see FL in fx_source
@@ -4033,7 +4591,7 @@ struct fx_params {
     float dir[2];          // skin: blur direction (1 0 or 0 1)
     float final, sheen;    // skin: the second pass (mixes in); strength of the shine (0 none)
     float through, pad;    // skin: strength of the light through thin parts (0 none; skin_through)
-    float align[2];        // the shader's float4s below start on 16 bytes
+    float align[2];        // the shader's float4s below start on 16 bytes (fog_up: the depth's alpha, beta)
     // fog: the object shadows' views (fog_views) for up to 4 of its lights: each one's place in
     // frame_lights (-1 none) and its views' first slice; view to world rotation, as rows;
     // the views' size; this frame's offset of the steps (0 without the temporal scaler)
@@ -4134,15 +4692,13 @@ static NSString *const fx_source =
      "    float3 q = W / 650.0 + a.mist.w * float3(0.045, 0.018, 0.006);\n"
      "    float nz = 0.65 * vnoise3(q) + 0.35 * vnoise3(q * 2.7 + 5.3);\n"
      "    return a.mist.x * exp(-max(W.z - a.mist.z, 0.0) / a.mist.y) * 1.6 * smoothstep(0.2, 0.75, nz); }\n"
-     "static float4 fog_at(uint2 p, texture2d<float> zt, constant FP &a, constant FL *L, texture2d_array<float> views,\n"
+     // The haze over the ray through ndc, to depth w (0 the sky); j: its steps' offset.
+     "static float4 fog_at(float2 ndc, float w, float j, constant FP &a, constant FL *L, texture2d_array<float> views,\n"
      "                     constant FW *W, depth2d<float> hm) {\n"
-     "    float w = zt.read(p).x;\n"
      "    if (w <= 0.0) w = a.dist;\n"
-     "    float2 ndc = float2((float(p.x) + 0.5) * 2.0 / a.hsize.x - 1.0, 1.0 - (float(p.y) + 0.5) * 2.0 / a.hsize.y);\n"
      "    float3 ray = float3(ndc.x / a.p00, ndc.y / a.p11, 1.0);\n"
      "    float rl = length(ray), T = min(w, a.dist), dt = T / a.steps;\n"
      "    float3 vd = ray / rl, acc = 0.0;\n"
-     "    float j = fract(ign(float2(p)) + a.sframe);\n"
      "    const float g = 0.35, g1 = 1.0 - g * g, g2 = 1.0 + g * g;\n"
      "    int n = int(a.nlights), steps = min(int(a.steps), 16);\n"
      // How much of the view gets through the mist: none of it in the first 150 units, so
@@ -4169,15 +4725,20 @@ static NSString *const fx_source =
           // shorter than the ray's steps, is not hit by one step on some frames and none on
           // others): 24 for a light with shadow views, each dropped where the views see
           // something nearer the light (beams between the shadows of walls, pillars and
-          // railings), 16 for the rest; weighted to the 16 steps' measure.
+          // railings), 16 for the rest; weighted to the 16 steps' measure. Spaced evenly in
+          // the angle the light sees them at, so close together where the ray passes near it
+          // (the light just under a lamp's globe, whose haze grained with even steps), each
+          // weighted by the stretch it stands for.
      "        int sv = -1;\n"
      "        for (int s = 0; s < 4; s++) if (int(a.sidx[s]) == k && a.sslice[s] >= 0.0) sv = s;\n"
      "        float ta = max((b - h) / rr, 0.0), tb = min((b + h) / rr, T);\n"
      "        if (tb <= ta) continue;\n"
      "        int ns = sv >= 0 ? 24 : 16;\n"
-     "        float ts = (tb - ta) / float(ns), t0 = ta;\n"
+     "        float tc = b / rr, D = max(length(cross(ray, L[k].pos.xyz)) / rr, 1e-3);\n"
+     "        float ea = atan((ta - tc) / D), es = (atan((tb - tc) / D) - ea) / float(ns);\n"
      "        for (int i = 0; i < ns; i++) {\n"
-     "            float3 P = ray * (t0 + (float(i) + j) * ts);\n"
+     "            float t = tc + D * tan(ea + (float(i) + j) * es);\n"
+     "            float3 P = ray * t;\n"
      "            if (sv >= 0) {\n"
      "                float3 r = P - L[k].pos.xyz;\n"
      "                if (!fog_lit(a, views, a.sslice[sv], float3(dot(a.srot[0].xyz, r), dot(a.srot[1].xyz, r), dot(a.srot[2].xyz, r))))\n"
@@ -4195,7 +4756,7 @@ static NSString *const fx_source =
      "                if (L[k].att.w > 0.0 && L[k].att.w != 1.0) f *= pow(c, L[k].att.w);\n"
      "            }\n"
      "            float ph = g1 / pow(g2 - 2.0 * g * dot(l, vd), 1.5);\n"
-     "            acc += L[k].color.rgb * (f * ph * ts / dt);\n"
+     "            acc += L[k].color.rgb * (f * ph * es * ((t - tc) * (t - tc) + D * D) / D / dt);\n"
      "        }\n"
      "    }\n"
           // The windows' beams: 12 steps over the stretch of the ray in front of the window,
@@ -4235,7 +4796,8 @@ static NSString *const fx_source =
      "                        texture2d_array<float> views [[texture(2)]], constant FW *W [[buffer(2)]],\n"
      "                        depth2d<float> hm [[texture(3)]], uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (any(gid >= uint2(a.hsize))) return;\n"
-     "    out.write(fog_at(gid, zt, a, L, views, W, hm), gid); }\n"
+     "    float2 ndc = float2((float(gid.x) + 0.5) * 2.0 / a.hsize.x - 1.0, 1.0 - (float(gid.y) + 0.5) * 2.0 / a.hsize.y);\n"
+     "    out.write(fog_at(ndc, zt.read(gid).x, fract(ign(float2(gid)) + a.sframe), a, L, views, W, hm), gid); }\n"
      "fragment float4 fog_blur(V in [[stage_in]], texture2d<float> ft [[texture(0)]], texture2d<float> zt [[texture(1)]],\n"
      "                         constant FP &a [[buffer(0)]]) {\n"
      "    int2 p = int2(in.pos.xy), m = int2(a.hsize) - 1;\n"
@@ -4250,6 +4812,38 @@ static NSString *const fx_source =
      "            s += ft.read(q) * k, ws += k;\n"
      "        }\n"
      "    return s / ws; }\n"
+     // The filtered haze to full resolution (a kernel, after fog_blur): the four
+     // half-resolution texels around, each weighted by how close its depth is to this
+     // pixel's (dt, the depth buffer), so the bright haze behind a thin lamp post does not
+     // bleed onto its edge (which pixels did moved with each frame's jitter: a flickering
+     // rim). Where none is within a tenth of its depth (a lamp's stem or a wire with only
+     // the sky round it), the haze traced for this pixel itself.
+     // align: the depth's alpha and beta (view_proj).
+     "kernel void fog_up(texture2d<float> ft [[texture(0)]], texture2d<float> zt [[texture(1)]],\n"
+     "                   depth2d<float> dt [[texture(4)]], texture2d<float, access::write> out [[texture(5)]],\n"
+     "                   constant FP &a [[buffer(0)]], constant FL *L [[buffer(1)]],\n"
+     "                   texture2d_array<float> views [[texture(2)]], constant FW *W [[buffer(2)]],\n"
+     "                   depth2d<float> hm [[texture(3)]], uint2 p [[thread_position_in_grid]]) {\n"
+     "    if (any(p >= uint2(a.full))) return;\n"
+     "    float d = dt.read(p);\n"
+     "    float w = d >= 0.99999 || d <= 0.0 ? 1e6 : a.align.y / (d - a.align.x);\n"
+     "    float2 h = (float2(p) + 0.5) * a.hsize / a.full - 0.5, t = fract(h);\n"
+     "    int2 b = int2(floor(h)), hs = int2(a.hsize) - 1;\n"
+     "    float4 sum = 0.0;\n"
+     "    float ws = 0.0, best = 1e30;\n"
+     "    for (int j = 0; j < 2; j++)\n"
+     "        for (int i = 0; i < 2; i++) {\n"
+     "            uint2 q = uint2(clamp(b + int2(i, j), int2(0), hs));\n"
+     "            float zq = zt.read(q).x;\n"
+     "            float dz = abs((zq <= 0.0 ? 1e6 : zq) - w) / w;\n"
+     "            float wt = ((i ? t.x : 1.0 - t.x) * (j ? t.y : 1.0 - t.y) + 1e-3) * exp(-dz * 20.0);\n"
+     "            sum += ft.read(q) * wt, ws += wt, best = min(best, dz);\n"
+     "        }\n"
+     "    if (best > 0.1) {\n"
+     "        float2 ndc = float2((float(p.x) + 0.5) * 2.0 / a.full.x - 1.0, 1.0 - (float(p.y) + 0.5) * 2.0 / a.full.y);\n"
+     "        sum = fog_at(ndc, w >= 1e6 ? 0.0 : w, fract(ign(float2(p)) + a.sframe), a, L, views, W, hm), ws = 1.0;\n"
+     "    }\n"
+     "    out.write(sum / ws, p); }\n"
      // The skin's normals for its shine (half resolution): from view-space positions a
      // world unit apart, wide enough to span the model's flat faces, then smoothed.
      "static float3 hpos(constant FP &a, texture2d<float> zt, int2 p) {\n"
@@ -4550,11 +5144,11 @@ static struct fog_light frame_lights[FOG_LIGHTS], char_lights[CHAR_LIGHTS];
 static int frame_nlights, frame_nchar;
 static float frame_cam[3], frame_wpos[CHAR_LIGHTS][3];  // frame_wpos: char_lights' in world space
 static float frame_wvis[CHAR_LIGHTS];                     // and how much the camera sees each (bl_light vis)
+static int frame_fixture[FOG_LIGHTS];                     // frame_lights' bl_light fixture
 static int view_lights(void)
 {
-    static unsigned long done = ~0ul;
-    if (done == frames) return frame_nlights;
-    done = frames;
+    if (view_lights_frame == frames) return frame_nlights;
+    view_lights_frame = frames;
     // The camera's world position: the view rows are a rotation (orthonormal) and a shift.
     float *cam = frame_cam;
     for (int k = 0; k < 3; k++)
@@ -4577,9 +5171,17 @@ static int view_lights(void)
         memcpy(frame_wpos[i], l[i].pos, sizeof frame_wpos[i]);
         frame_wvis[i] = l[i].vis;
         for (int r = 0; r < 3; r++) char_lights[i].color[r] = l[i].color[r] * l[i].seen;
-        if (i < FOG_LIGHTS) frame_lights[i] = fl[i];
+        if (i < FOG_LIGHTS) frame_lights[i] = fl[i], frame_fixture[i] = l[i].fixture;
     }
     frame_nchar = n;
+    // BL_FOG_LIST=1: the haze's lights every 100 frames (where, how bright, spot, fixture).
+    static int list = -1;
+    if (list < 0) list = getenv("BL_FOG_LIST") != NULL;
+    if (list && frames % 100 == 0)
+        for (int i = 0; i < n && i < FOG_LIGHTS; i++)
+            fprintf(stderr, "[fog] frame %lu light %d at %.0f %.0f %.0f, %.0f %.0f %.0f, spot %d, fixture %d, seen %.2f\n",
+                    (unsigned long)frames, i, l[i].pos[0], l[i].pos[1], l[i].pos[2], l[i].color[0], l[i].color[1],
+                    l[i].color[2], l[i].spot, l[i].fixture, l[i].vis);
     return frame_nlights = n < FOG_LIGHTS ? n : FOG_LIGHTS;
 }
 
@@ -4631,14 +5233,46 @@ static struct { float rot[3][4], mist[4], col[4], hm[4]; } mist_now;
 static int mist_prepare(void);
 static id<MTLTexture> mist_heights(void);
 
+// This frame's haze lights and windows, for fog_scatter and again for fog_up.
+static struct fog_light fog_fl[FOG_LIGHTS];
+static struct fog_window fog_win[FOG_WINDOWS];
+static int fog_nfl, fog_nwin;
+
+// The haze's lights, windows, shadow views and mist heights (fog_scatter's and fog_up's).
+static void fog_bind(BLCompute *c)
+{
+    static id<MTLTexture> no_views, no_heights;  // 1x1 stand-ins, unread
+    if (!no_views) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float width:1
+                                                                                     height:1 mipmapped:NO];
+        td.textureType = MTLTextureType2DArray;
+        td.storageMode = MTLStorageModePrivate;
+        no_views = [mtl newTextureWithDescriptor:td];
+        td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:1 height:1
+                                                            mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        no_heights = [mtl newTextureWithDescriptor:td];
+    }
+    [c setTexture:fog_views ? fog_views : no_views atIndex:2];
+    [c setTexture:mist_frame ? mist_heights() : no_heights atIndex:3];
+    [c setBytes:fog_fl length:sizeof fog_fl[0] * (size_t)(fog_nfl ? fog_nfl : 1) atIndex:1];
+    [c setBytes:fog_win length:sizeof fog_win[0] * (size_t)(fog_nwin ? fog_nwin : 1) atIndex:2];
+}
+
 static int fog_trace(BLCompute *c, id<MTLTexture> z, const float full[2])
 {
     int n = env_fog ? view_lights() : 0;
-    struct fog_window win[FOG_WINDOWS];
+    struct fog_window *win = fog_win;
     int nwin = env_fog ? fog_windows(win) : 0;
     if (!n && !nwin && !mist_frame) return 0;
     const float *cam = frame_cam;
-    const struct fog_light *fl = frame_lights;
+    // A hidden fill (no lamp you can see there) lights no haze: its glow would hang in the
+    // empty air (the spots high over sm_hub_1's crossings).
+    struct fog_light *fl = fog_fl;
+    memcpy(fl, frame_lights, sizeof fog_fl);
+    fog_nfl = n, fog_nwin = nwin;
+    for (int i = 0; i < n; i++)
+        if (!frame_fixture[i]) fl[i].color[0] = fl[i].color[1] = fl[i].color[2] = 0;
     LOG_ONCE("[metal] volumetric light: %d lights, camera %g %g %g\n", n, cam[0], cam[1], cam[2]);
     struct fx_params a = {{full[0], full[1]}, {(float)z.width, (float)z.height}, view_proj.p00, view_proj.p11,
                           env_fog ? env_fog_density : 0, env_fog_dist, 16, (float)n};
@@ -4646,15 +5280,7 @@ static int fog_trace(BLCompute *c, id<MTLTexture> z, const float full[2])
         memcpy(a.mrot, mist_now.rot, sizeof a.mrot), memcpy(a.mist, mist_now.mist, sizeof a.mist);
         memcpy(a.mcol, mist_now.col, sizeof a.mcol), memcpy(a.mhm, mist_now.hm, sizeof a.mhm);
     }
-    // The shadowed lights, among the haze's first n; without views a 1x1 stand-in, unread.
-    static id<MTLTexture> no_views;
-    if (!no_views) {
-        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float width:1
-                                                                                     height:1 mipmapped:NO];
-        td.textureType = MTLTextureType2DArray;
-        td.storageMode = MTLStorageModePrivate;
-        no_views = [mtl newTextureWithDescriptor:td];
-    }
+    // The shadowed lights, among the haze's first n.
     for (int s = 0; s < 4; s++) a.sidx[s] = -1, a.sslice[s] = -1;
     if (fog_views) {
         for (int s = 0; s < fog_nviews; s++)
@@ -4668,30 +5294,35 @@ static int fog_trace(BLCompute *c, id<MTLTexture> z, const float full[2])
     static id<MTLComputePipelineState> k;
     [c setComputePipelineState:kernel_of(fx_library(), @"fog_scatter", &k)];
     [c setTexture:z atIndex:0];
-    [c setTexture:fog_views ? fog_views : no_views atIndex:2];
-    static id<MTLTexture> no_heights;
-    if (!no_heights) {
-        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
-                                                                                      width:1 height:1 mipmapped:NO];
-        td.storageMode = MTLStorageModePrivate;
-        no_heights = [mtl newTextureWithDescriptor:td];
-    }
-    [c setTexture:mist_frame ? mist_heights() : no_heights atIndex:3];
+    fog_bind(c);
     [c setTexture:ao_texture(9, MTLPixelFormatRGBA16Float, z.width, z.height) atIndex:1];
     [c setBytes:&a length:sizeof a atIndex:0];
-    [c setBytes:fl length:sizeof fl[0] * (size_t)(n ? n : 1) atIndex:1];
-    [c setBytes:win length:sizeof win[0] * (size_t)(nwin ? nwin : 1) atIndex:2];
     [c dispatchAlongside:MTLSizeMake((z.width + 7) / 8, (z.height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     fog_frame = a;
     return 1;
 }
 
-// After the trace: the haze filtered into post_fog.
-static void fog_run(id<MTLTexture> z, struct ssr_params *p)
+// After the trace: the haze filtered, then to full resolution (fog_up) into post_fog.
+static void fog_run(id<MTLTexture> z, id<MTLTexture> depth, struct ssr_params *p)
 {
     id<MTLTexture> raw = ao_texture(9, MTLPixelFormatRGBA16Float, z.width, z.height);
-    post_fog = ao_texture(10, MTLPixelFormatRGBA16Float, z.width, z.height);
-    fx_pass(1, post_fog, raw, z, nil, nil, nil, &fog_frame, NULL, 0);
+    id<MTLTexture> half = ao_texture(10, MTLPixelFormatRGBA16Float, z.width, z.height);
+    fx_pass(1, half, raw, z, nil, nil, nil, &fog_frame, NULL, 0);
+    struct fx_params a = fog_frame;
+    a.align[0] = view_proj.alpha, a.align[1] = view_proj.beta;
+    post_fog = ao_texture(29, MTLPixelFormatRGBA16Float, depth.width, depth.height);
+    BLCompute *c = stat_compute("fog_up");
+    static id<MTLComputePipelineState> k;
+    [c setComputePipelineState:kernel_of(fx_library(), @"fog_up", &k)];
+    [c setTexture:half atIndex:0];
+    [c setTexture:z atIndex:1];
+    [c setTexture:depth atIndex:4];
+    [c setTexture:post_fog atIndex:5];
+    [c setBytes:&a length:sizeof a atIndex:0];
+    fog_bind(c);
+    [c dispatchThreadgroups:MTLSizeMake((depth.width + 7) / 8, (depth.height + 7) / 8, 1)
+      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [c endEncoding];
     p->fog = 1;
 }
 
@@ -4708,13 +5339,25 @@ static void skin_through(struct skin_through *t, id<MTLTexture> __strong *atlas)
         t->inv[c][3] = 0;
         for (int k = 0; k < 3; k++) t->inv[c][k] = view_rows[k][c], t->inv[c][3] -= view_rows[k][c] * view_rows[k][3];
     }
-    int n = 0;
-    for (int i = 0; i < 64 && n < THROUGH_CASTERS; i++) {
+    // A cell keeps its caster until another is drawn there, so one long gone may still hold
+    // cells: with more casters than there is room for, those drawn last are taken.
+    int cell[64], ncells = 0, n = 0;
+    for (int i = 0; i < 64; i++) {
         const struct d3d_shadow_cell *c = &shadow_cells[i];
         if (c->k[2] < 0.5f || c->k[0] <= 0) continue;
         int dup = 0;
-        for (int j = 0; j < n && !dup; j++) dup = !memcmp(t->c[j].rect, c->rect, sizeof c->rect);
-        if (dup) continue;
+        for (int j = 0; j < ncells && !dup; j++) dup = !memcmp(shadow_cells[cell[j]].rect, c->rect, sizeof c->rect);
+        if (!dup) cell[ncells++] = i;
+    }
+    while (ncells > THROUGH_CASTERS) {
+        int old = 0;
+        for (int j = 1; j < ncells; j++)
+            if (shadow_cell_drawn[cell[j]] < shadow_cell_drawn[cell[old]]) old = j;
+        memmove(cell + old, cell + old + 1, sizeof *cell * (size_t)(--ncells - old));
+    }
+    for (; n < ncells;) {
+        int i = cell[n];
+        const struct d3d_shadow_cell *c = &shadow_cells[i];
         memcpy(t->c[n].x, shadow_rows[i][0], 16), memcpy(t->c[n].y, shadow_rows[i][1], 16);
         memcpy(t->c[n].z, c->z, 16), memcpy(t->c[n].rect, c->rect, 16), memcpy(t->c[n].k, c->k, 16);
         n++;
@@ -5252,6 +5895,7 @@ void bl_shadow_note_map(const struct bl_bsp_world *w, const char *host_path)
 {
     wet_note_map(host_path);
     windows_note_map(w);
+    mtl4_drop_unused();  // the map before's textures, as the game lets go of them
     long n = 0;
     for (int i = 0; i < w->nfaces; i++) {
         const struct bl_bsp_face *f = &w->faces[i];
@@ -5279,18 +5923,10 @@ void bl_shadow_note_map(const struct bl_bsp_world *w, const char *host_path)
     }
     int note = atomic_fetch_add(&pshadow_notes, 1) + 1;
     char *path = strdup(host_path);
+    long size = 0;
+    const uint8_t *d = bl_map_file(host_path, &size);
+    if (size <= 1032) bl_map_file_done(d), d = NULL;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        uint8_t *d = NULL;
-        long size = 0;
-        FILE *f = fopen(path, "rb");
-        if (f) {
-            fseek(f, 0, SEEK_END);
-            size = ftell(f);
-            fseek(f, 0, SEEK_SET);
-            d = size > 1032 ? malloc((size_t)size) : NULL;
-            if (d && fread(d, 1, (size_t)size, f) != (size_t)size) free(d), d = NULL;
-            fclose(f);
-        }
         char err[128] = "not read";
         struct bl_props *p = d ? bl_props_load_visible(path, d, size, err, sizeof err) : NULL;
         long np = p ? p->ntris : 0;
@@ -5310,7 +5946,8 @@ void bl_shadow_note_map(const struct bl_bsp_world *w, const char *host_path)
             all = NULL, owner = NULL;
         }
         os_unfair_lock_unlock(&pshadow_lock);
-        free(all), free(owner), free(d), free(path);
+        free(all), free(owner), free(path);
+        bl_map_file_done(d);
         bl_props_free(p);
     });
 }
@@ -5808,14 +6445,15 @@ struct wet_params {
     float span, time; // its half width; seconds, for the rings
     float covered;   // 1 when the height map is drawn
     float nlights;   // frame_lights, for the glints
-    float pad[2];
+    float sheen;     // the dry hard ground's lamp glints, how strong (DRY_SHEEN; 0 none)
+    float pad;
 };
 
 static NSString *const wet_source =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
      "struct WP { float4 inv[3]; float2 hsize, full; float p00, p11, wet, rain; float2 centre; float span, time;\n"
-     "            float covered, nlights, pad2, pad3; };\n"
+     "            float covered, nlights, sheen, pad3; };\n"
      "struct FL { float4 pos, color, dir, att; };\n"  // struct fog_light
      "struct HP { float2 centre; float span, pad; };\n"
      "struct HV { float4 pos [[position]]; };\n"
@@ -5875,7 +6513,7 @@ static NSString *const wet_source =
      "    float r = w - 3.0 * surf_class(w), t = floor((r < -0.5 ? r + 1.0 : r) * 256.0 + 0.5);\n"
      "    return (t - 16.0 * floor(t / 16.0 + 1e-3)) / 15.0; }\n"
      // n: the reflection's normal (view space) and roughness; m: how wet, how much puddle;
-     // g: the lamps' glints on the wet ground.
+     // g: the lamps' glints on the wet ground, and faintly on dry hard ground (a.sheen).
      "kernel void wet_main(texture2d<float> zt [[texture(0)]], texture2d<float> info [[texture(1)]],\n"
      "                     texture2d<float> surf [[texture(2)]], depth2d<float> hm [[texture(3)]],\n"
      "                     texture2d<float, access::write> outn [[texture(4)]],\n"
@@ -5929,12 +6567,20 @@ static NSString *const wet_source =
      // limits it, only the fall-off with distance. GGX on the wet facing, smoothed by how
      // wet it is, with water's Fresnel; the map compiler's intensities are the game's own
      // light (the lit colour over the texture's) to within a factor of 2 or so.
+     // Dry hard ground (streets, pavements: material_wet's 2) shows them too, broad and
+     // faint, as stone and asphalt do under a lamp: its own roughness, a dry surface's
+     // Fresnel, times a.sheen.
      "    float3 G = 0.0;\n"
-     "    if (wet > 0.01) {\n"
-     "        float rg = max(mix(rough, rr, saturate(wet)), 0.1), al = rg * rg * rg * rg;\n"
+     "    float sheen = wet > 0.01 ? 0.0 : a.sheen * step(1.5, kind);\n"
+     "    if (wet > 0.01 || sheen > 0.0) {\n"
+     "        float rg = wet > 0.01 ? max(mix(rough, rr, saturate(wet)), 0.1) : max(rough, 0.35), al = rg * rg * rg * rg;\n"
      "        float3 V = -normalize(P); float nv = saturate(dot(Nr, V)) + 1e-4;\n"
      "        for (int i = 0; i < int(a.nlights); i++) {\n"
      "            float3 v = fl[i].pos.xyz - P;\n"
+          // Not on the lamp's own head (within 24 units of its light, which sits in the
+          // globe: the rim of the hood over it): a glint there, a texel thin at half
+          // resolution and as bright as they go, flickered with each frame's jitter.
+     "            if (dot(v, v) < 24.0 * 24.0) continue;\n"
      "            float d2 = max(dot(v, v), 64.0), dd = sqrt(d2);\n"
      "            float3 L = v / dd;\n"
      "            float nl = saturate(dot(Nr, L));\n"
@@ -5945,10 +6591,11 @@ static NSString *const wet_source =
      "            float nh = saturate(dot(Nr, H)), vh = saturate(dot(V, H));\n"
      "            float dn = nh * nh * (al - 1.0) + 1.0, D = al / (3.14159 * dn * dn);\n"
      "            float vis = 0.5 / (nl * sqrt(nv * nv * (1.0 - al) + al) + nv * sqrt(nl * nl * (1.0 - al) + al));\n"
-     "            float F = 0.02 + 0.98 * pow(1.0 - vh, 5.0);\n"
+     "            float F = (wet > 0.01 ? 0.02 : 0.04) + (wet > 0.01 ? 0.98 : 0.96) * pow(1.0 - vh, 5.0);\n"
      "            G += fl[i].color.xyz / max(lum, 1e-6) * (e * D * vis * nl * F);\n"
      "        }\n"
      "    }\n"
+     "    if (sheen > 0.0) G *= sheen;\n"
      "    outg.write(float4(min(G * 3.14159, float3(4.0)), 0.0), gid); }\n";
 
 static id<MTLLibrary> wet_library(void)
@@ -6052,26 +6699,36 @@ static int mist_prepare(void)
     return 1;
 }
 
-// From the half-resolution view depth z; 0 when not wet this frame.
-static int wet_run(id<MTLTexture> color, id<MTLTexture> z, const struct ao_params *ap)
+// From the half-resolution view depth z; 0 when it did not run this frame. rain: a map that
+// rains (wet_on); with reflections on it also runs dry, for the dry ground's lamp glints
+// (DRY_SHEEN), with nothing wet.
+#define DRY_SHEEN 0.35f
+static int wet_run(id<MTLTexture> color, id<MTLTexture> z, const struct ao_params *ap, int rain)
 {
     wet_normals = wet_amounts = wet_glints = nil;
-    // How hard it is falling: towards 1 while the rain is drawn, to 0 two seconds after.
-    static double last, seen;
-    double now = CFAbsoluteTimeGetCurrent(), dt = last ? fmin(now - last, 0.5) : 0;
-    last = now;
-    if (wet_rain_frame + 1 >= frames) seen = now;
-    int falling = now - seen < 2;
-    wet_rain += (falling - wet_rain) * (float)(1 - exp(-dt / 1.5));
-    // The ground soaks in a few seconds of rain and takes minutes to dry. A map opened
-    // with rain falling (seen in its first three seconds) starts out wet.
-    static double opened;
-    if (atomic_exchange(&wet_fresh, 0)) opened = now, wet_soak = 0;
-    if (falling && now - opened < 3) wet_soak = 1;
-    wet_soak += (falling - wet_soak) * (float)(1 - exp(-dt / (falling ? 6.0 : 120.0)));
-    if (wet_soak < 0.01f) return 0;
+    double now = CFAbsoluteTimeGetCurrent();
+    if (rain) {
+        // How hard it is falling: towards 1 while the rain is drawn, to 0 two seconds after.
+        static double last, seen;
+        double dt = last ? fmin(now - last, 0.5) : 0;
+        last = now;
+        if (wet_rain_frame + 1 >= frames) seen = now;
+        int falling = now - seen < 2;
+        wet_rain += (falling - wet_rain) * (float)(1 - exp(-dt / 1.5));
+        // The ground soaks in a few seconds of rain and takes minutes to dry. A map opened
+        // with rain falling (seen in its first three seconds) starts out wet.
+        static double opened;
+        if (atomic_exchange(&wet_fresh, 0)) opened = now, wet_soak = 0;
+        if (falling && now - opened < 3) wet_soak = 1;
+        wet_soak += (falling - wet_soak) * (float)(1 - exp(-dt / (falling ? 6.0 : 120.0)));
+    } else {
+        wet_soak = wet_rain = 0;
+    }
+    float sheen = ssr_on() ? DRY_SHEEN : 0;
+    if (wet_soak < 0.01f && sheen <= 0) return 0;
     struct wet_params w = {{{0}}, {ap->half[0], ap->half[1]}, {ap->full[0], ap->full[1]}, ap->p00, ap->p11,
-                          wet_soak, wet_rain};
+                          wet_soak < 0.01f ? 0 : wet_soak, wet_rain};
+    w.sheen = sheen;
     for (int c = 0; c < 3; c++) {
         for (int r = 0; r < 3; r++) w.inv[c][r] = view_rows[r][c];
         w.inv[c][3] = -(view_rows[0][c] * view_rows[0][3] + view_rows[1][c] * view_rows[1][3] + view_rows[2][c] * view_rows[2][3]);
@@ -6148,6 +6805,28 @@ static unsigned taa_phase;
 static float taa_jitter_sign;
 static id<MTL4FXTemporalScaler> taa_scaler;
 static id<MTLTexture> taa_in, taa_out, taa_mv, taa_z;
+// BL_TAA_DUMP: this frame's occlusion, contact shadows, object shadows, reflections and
+// bounced light (post_run), nil for those off.
+static id<MTLTexture> taa_fx[5];
+static id<MTLBuffer> taa_bad;  // the scaler's input pixels not finite (taa_clean), logged every 100 frames
+static unsigned long taa_own, taa_own_rigid;  // the draws given their own motion (motion_run), likewise
+
+// A MetalFX scaler or interpolator being replaced: held until no frame that used it can
+// still be on the GPU (Metal 4 command buffers keep nothing alive), then let go.
+static void fx_retire(id old)
+{
+    static __strong id held[8];
+    static unsigned long held_at[8];
+    // With nil (each frame, taa_frame_end) only the ones past their time are let go, so the
+    // last one retired does not keep its window-sized textures until the next change.
+    int at = 0;
+    for (int i = 0; i < 8; i++) {
+        if (held[i] && frames - held_at[i] > FRAMES_IN_FLIGHT + 1) held[i] = nil;
+        if (held[at] && (!held[i] || held_at[i] < held_at[at])) at = i;
+    }
+    if (!old) return;
+    held[at] = old, held_at[at] = frames;
+}
 
 static void taa_note_camera(const float r8[4], const float r9[4], const float r10[4], const float r11[4], float clip_y)
 {
@@ -6237,20 +6916,27 @@ static float halton(unsigned i, unsigned b)
 }
 
 // --- FSR 4 (FSR4Metal) ---
-// AMD's FSR 4 in MetalFX's place when the Visual tab's Upscaler says so. FSR4Metal is
+// AMD's FSR 4 in MetalFX's place when the Video tab's Upscaler says so. FSR4Metal is
 // built into the game (link_boot.sh, from third_party/fsr4metal) and its model copied to
 // build/fsr4_assets, beside the game's tests folder. Neither is part of this repository or
 // of the runtime library: FSR4Metal's code is GPL and its model is under AMD's driver
 // licence, so a game linked without it has these functions null (weak, link_boot.sh's -U)
 // and offers no FSR 4. It takes the same picture, depth, motion vectors and offset as
 // MetalFX's scaler (taa_resolve) and writes the window-sized picture.
+#if __has_include("../../third_party/fsr4metal/include/FSR4Metal.h")
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnullability-completeness"  // its header marks only some pointers
+#import "../../third_party/fsr4metal/include/FSR4Metal.h"
+#pragma clang diagnostic pop
+#else
 typedef struct FSR4MtlContext FSR4MtlContext;
 typedef struct {
     __unsafe_unretained id<MTLTexture> color, motion, depth, output;
     uint32_t renderWidth, renderHeight;
     float jitterX, jitterY, motionScaleX, motionScaleY, preExposure, sharpness;
     bool sharpen, reset, depthReversed, autoExposure;
-} FSR4MtlDispatch;  // as FSR4Metal.h declares it
+} FSR4MtlDispatch;  // as FSR4Metal.h declares it (used only when FSR4Metal is absent)
+#endif
 extern FSR4MtlContext *fsr4mtl_create(id<MTLDevice>, const char *, const char **) __attribute__((weak_import));
 extern bool fsr4mtl_encode(FSR4MtlContext *, id<MTL4CommandBuffer>, const FSR4MtlDispatch *) __attribute__((weak_import));
 extern const char *fsr4mtl_error(const FSR4MtlContext *) __attribute__((weak_import));
@@ -6258,6 +6944,13 @@ extern const char *fsr4mtl_describe(const FSR4MtlContext *) __attribute__((weak_
 static FSR4MtlContext *fsr4;
 #define fsr4_encode fsr4mtl_encode
 #define fsr4_error fsr4mtl_error
+
+// Whether this build of the game has the upscaler at all (FSR 4 and MTSR are optional parts):
+// the options list only those.
+int bl_upscaler_built(int value)
+{
+    return value == UPSCALER_FSR4 ? fsr4mtl_create != NULL : value == UPSCALER_MTSR ? bl_mtsr_create != NULL : 1;
+}
 
 // Sets FSR 4 up; 0 with why filled when it can't be.
 static int fsr4_try(char *why, size_t n)
@@ -6313,6 +7006,79 @@ static void fsr4_setup(NSUInteger w, NSUInteger h, NSUInteger ow, NSUInteger oh)
             (unsigned long)oh);
 }
 
+#include "fsr3_native.inc"  // FSR 3 at native resolution: the anti-aliasing with Upscaler None
+
+// --- MTSR ---
+// Temporal super resolution (../MTSR, beside native/) in MetalFX's place when the Video
+// tab's Upscaler says so. Built into the game through mtsr_glue.mm (link_boot.sh), its
+// functions null without it. It takes the same picture, depth, motion vectors and offset as
+// the others, and the see-through draws' reactive mask as FSR 3 does (none drawn this
+// frame: mtsr_no_mask, all 0).
+struct bl_mtsr_frame {  // as mtsr_glue.mm declares it
+    __unsafe_unretained id<MTLTexture> color, depth, motion, reactive, output;
+    uint32_t render_w, render_h;
+    float jitter_x, jitter_y, motion_scale_x, motion_scale_y, near_z, far_z, sharpness;
+    bool reset;
+};
+extern void bl_mtsr_encode(id, id<MTL4CommandBuffer>, const struct bl_mtsr_frame *) __attribute__((weak_import));
+static id mtsr;
+static id<MTLTexture> mtsr_no_mask;
+
+// MTSR's upscaler and textures for a w x h picture brought to ow x oh (taa_setup's). If it
+// can't be made the game stops (no fallback), the saved choice set back to MetalFX first.
+static void mtsr_setup(NSUInteger w, NSUInteger h, NSUInteger ow, NSUInteger oh)
+{
+    fx_retire(mtsr);
+    mtsr = nil;
+    char why[2048] = "this game was built without it (no ../MTSR)";
+    static id<MTL4Compiler> compiler;
+    if (!compiler) compiler = [mtl newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+    if (bl_mtsr_create)
+        mtsr = bl_mtsr_create(mtl, compiler, (uint32_t)w, (uint32_t)h, (uint32_t)ow, (uint32_t)oh, FRAMES_IN_FLIGHT, why,
+                              sizeof why);
+    if (!mtsr) {
+        bl_reg_set_dword(EFFECT_KEY, UPSCALER_KEY_VALUE, UPSCALER_METALFX);
+        bl_fatal("MTSR: %s. The Upscaler is set back to MetalFX for the next start%s", why,
+                 getenv("BL_UPSCALER") ? " (BL_UPSCALER still asks for MTSR)" : "");
+    }
+    MTLPixelFormat pf[5] = {MTLPixelFormatRGBA16Float, MTLPixelFormatRGBA16Float, MTLPixelFormatRG16Float,
+                            MTLPixelFormatDepth32Float, REACTIVE_FORMAT};
+    id<MTLTexture> __strong *t[5] = {&taa_in, &taa_out, &taa_mv, &taa_z, &mtsr_no_mask};
+    static NSString *const labels[5] = {@"MTSR input", @"MTSR output", @"MTSR motion", @"MTSR depth", @"MTSR no mask"};
+    for (int i = 0; i < 5; i++) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf[i] width:i == 1 ? ow : w
+                                                                                     height:i == 1 ? oh : h
+                                                                                  mipmapped:NO];
+        td.usage = i == 4 ? MTLTextureUsageShaderRead
+                          : MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | (i == 1 ? MTLTextureUsageShaderWrite : 0);
+        td.storageMode = i == 4 ? MTLStorageModeShared : MTLStorageModePrivate;
+        *t[i] = [mtl newTextureWithDescriptor:td];
+        (*t[i]).label = labels[i];
+    }
+    NSMutableData *zero = [NSMutableData dataWithLength:w * h];
+    [mtsr_no_mask replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:zero.bytes bytesPerRow:w];
+    taa_reset = 1;
+    fprintf(stderr, "[metal] TAA: MTSR, %lux%lu to %lux%lu\n", (unsigned long)w, (unsigned long)h, (unsigned long)ow,
+            (unsigned long)oh);
+}
+
+// taa_resolve's for MTSR: taa_in, taa_mv and taa_z (filled) into taa_out.
+static void mtsr_encode(NSUInteger w, NSUInteger h, float jx, float jy)
+{
+    id<MTLTexture> r = reactive_frame == frames ? reactive_texture(taa_in) : nil;
+    if (!r || r.width != w || r.height != h) r = mtsr_no_mask;
+    mtl4_track(r), mtl4_track(mtsr_no_mask);
+    // The game's depth d = alpha + beta / w (0 near, 1 far): near where d is 0, far where it is
+    // 1 (none, 0, when alpha is 1).
+    float a = view_proj.alpha, b = view_proj.beta;
+    float near_z = a != 0 ? -b / a : 0, far_z = a != 1 ? b / (1 - a) : 0;
+    // MTSR's offset is in pixels, y down: the opposite of MetalFX's. Its sharpening with the
+    // options' Sharpening box (its own outline smoothing runs either way).
+    struct bl_mtsr_frame f = {taa_in, taa_z, taa_mv, r, taa_out, (uint32_t)w, (uint32_t)h, -jx, -jy, (float)w, (float)h,
+                              near_z, far_z, env_sharpen ? 0.5f : 0, taa_reset != 0};
+    bl_mtsr_encode(mtsr, command_buffer(), &f);
+}
+
 // The scaler and its textures for a w x h picture brought to ow x oh (the same size
 // unless upscaling).
 static void taa_setup(NSUInteger w, NSUInteger h, NSUInteger ow, NSUInteger oh)
@@ -6322,9 +7088,19 @@ static void taa_setup(NSUInteger w, NSUInteger h, NSUInteger ow, NSUInteger oh)
         made_for == upscaler)
         return;
     made_for = upscaler;
+    fx_retire(taa_scaler);
     taa_scaler = nil;
+    if (upscaler != UPSCALER_MTSR) fx_retire(mtsr), mtsr = nil;
     if (upscaler == UPSCALER_FSR4) {
         fsr4_setup(w, h, ow, oh);
+        return;
+    }
+    if (upscaler == UPSCALER_NONE) {
+        fsr3_setup(w, h);
+        return;
+    }
+    if (upscaler == UPSCALER_MTSR) {
+        mtsr_setup(w, h, ow, oh);
         return;
     }
     MTLFXTemporalScalerDescriptor *d = [MTLFXTemporalScalerDescriptor new];
@@ -6379,21 +7155,41 @@ static NSString *const taa_source =
      "    float4 q = p.reproj * float4(ndc, d, 1.0);\n"
      "    float2 prev = q.w > 1e-6 ? q.xy / q.w : ndc;\n"
      "    TO o; o.motion = (prev - ndc) * float2(0.5, -0.5); o.depth = d; return o; }\n"
+     // The picture into the scaler's input with a colour that is not finite made black, as
+     // such a pixel spreads through its history as a black blotch; counted in `bad`. Below
+     // 0 down to -1 stays: with HDR those are the colours outside sRGB (post_apply).
+     "fragment float4 taa_clean(V in [[stage_in]], texture2d<float> t [[texture(0)]],\n"
+     "                          device atomic_uint *bad [[buffer(0)]]) {\n"
+     "    float4 c = t.read(uint2(in.pos.xy));\n"
+     "    if (any(!isfinite(c))) atomic_fetch_add_explicit(&bad[0], 1u, memory_order_relaxed);\n"
+     "    c = select(c, float4(0.0), !isfinite(c));\n"
+     "    return float4(clamp(c.rgb, -1.0, 65000.0), c.a); }\n"
+     // BL_TAA_DUMP: the motion as a picture, grey for none, 16 pixels of motion to full red
+     // or green either way.
+     "fragment float4 taa_mv_show(V in [[stage_in]], texture2d<float> t [[texture(0)]]) {\n"
+     "    float2 m = t.read(uint2(in.pos.xy)).xy * float2(t.get_width(), t.get_height());\n"
+     "    return float4(saturate(0.5 + m / 32.0), 0.5, 1.0); }\n"
      // The scaler's picture back into the back buffer, colour only (taa_resolve), sharpened
      // when `sharpen` (0..1) is above 0: contrast adaptive like AMD's CAS, from the four
-     // neighbours, less where they already differ a lot and not at all past white (HDR).
+     // neighbours, less where they already differ a lot and not at all past white (HDR). On
+     // the brightness alone, the colour scaled with it: sharpened a channel at a time, a thin
+     // dark line over a bright yellow haze (power lines) lost more red and green than blue
+     // and turned purple.
      "fragment float4 taa_copy(V in [[stage_in]], texture2d<float> t [[texture(0)]],\n"
      "                         constant float &sharpen [[buffer(0)]]) {\n"
      "    int2 p = int2(in.pos.xy), m = int2(t.get_width(), t.get_height()) - 1;\n"
      "    float4 c = t.read(uint2(p));\n"
      "    if (sharpen <= 0.0) return c;\n"
-     "    float3 n = t.read(uint2(clamp(p - int2(0, 1), int2(0), m))).rgb;\n"
-     "    float3 w = t.read(uint2(clamp(p - int2(1, 0), int2(0), m))).rgb;\n"
-     "    float3 e = t.read(uint2(clamp(p + int2(1, 0), int2(0), m))).rgb;\n"
-     "    float3 s = t.read(uint2(clamp(p + int2(0, 1), int2(0), m))).rgb;\n"
-     "    float3 mn = min(min(min(n, w), min(e, s)), c.rgb), mx = max(max(max(n, w), max(e, s)), c.rgb);\n"
-     "    float3 k = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4))) * (-1.0 / mix(8.0, 5.0, sharpen));\n"
-     "    return float4(max(((n + w + e + s) * k + c.rgb) / (1.0 + 4.0 * k), 0.0), c.a); }\n"
+     "    const float3 Y = float3(0.2126, 0.7152, 0.0722);\n"
+     "    float n = dot(t.read(uint2(clamp(p - int2(0, 1), int2(0), m))).rgb, Y);\n"
+     "    float w = dot(t.read(uint2(clamp(p - int2(1, 0), int2(0), m))).rgb, Y);\n"
+     "    float e = dot(t.read(uint2(clamp(p + int2(1, 0), int2(0), m))).rgb, Y);\n"
+     "    float s = dot(t.read(uint2(clamp(p + int2(0, 1), int2(0), m))).rgb, Y);\n"
+     "    float y = dot(c.rgb, Y);\n"
+     "    float mn = min(min(min(n, w), min(e, s)), y), mx = max(max(max(n, w), max(e, s)), y);\n"
+     "    float k = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4))) * (-1.0 / mix(8.0, 5.0, sharpen));\n"
+     "    float ys = max(((n + w + e + s) * k + y) / (1.0 + 4.0 * k), 0.0);\n"
+     "    return float4(y > 1e-4 ? c.rgb * min(ys / y, 2.0) : c.rgb, c.a); }\n"
      // Upscaling: the world view's depth (nearest) into the window-sized depth buffer, for
      // the view model drawn after it (world_up).
      "struct DO { float depth [[depth(any)]]; };\n"
@@ -6413,11 +7209,11 @@ static id<MTLRenderPipelineState> taa_pipeline(int kind, MTLPixelFormat color)
         lib = [mtl newLibraryWithSource:taa_source options:nil error:&error];
         if (!lib) bl_fatal("TAA shader: %s", error.localizedDescription.UTF8String);
     }
-    NSNumber *key = @(color * 4 + (NSUInteger)kind);
+    NSNumber *key = @(color * 8 + (NSUInteger)kind);
     id<MTLRenderPipelineState> p = cache[key];
     if (p) return p;
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-    static NSString *const names[3] = {@"taa_motion", @"taa_copy", @"taa_depth_up"};
+    static NSString *const names[5] = {@"taa_motion", @"taa_copy", @"taa_depth_up", @"taa_clean", @"taa_mv_show"};
     d.vertexFunction = [lib newFunctionWithName:@"taa_vs"];
     d.fragmentFunction = [lib newFunctionWithName:names[kind]];
     if (kind == 2) {
@@ -6437,8 +7233,8 @@ static id<MTLRenderPipelineState> taa_pipeline(int kind, MTLPixelFormat color)
 
 // From post_run, with the world view's depth (single-sampled) and size, and the window's;
 // 0 when this frame has no camera to go by.
-// From taa_motion, in its pass: the characters noted this frame (BLMotionDraw) drawn
-// again, each pixel's motion from its two clip positions, where the view depth is within
+// From taa_motion, in its pass: the characters and moving objects noted this frame
+// (BLMotionDraw) drawn again, each pixel's motion from its two clip positions, where the view depth is within
 // 2 units and 2% of what the frame drew there (they are drawn flat here, tessellated in
 // the frame, and without alpha test).
 static void motion_run(BLRender *e, id<MTLTexture> depth, NSUInteger w, NSUInteger h)
@@ -6458,7 +7254,9 @@ static void motion_run(BLRender *e, id<MTLTexture> depth, NSUInteger w, NSUInteg
              "                          constant float2 &k [[buffer(0)]]) {\n"
              "    float w0 = k.y / (z.read(uint2(in.pos.xy)) - k.x), w1 = k.y / (in.pos.z - k.x);\n"
              "    if (!(abs(w0 - w1) < 2.0 + 0.02 * abs(w1)) || in.mp.w <= 1e-4 || in.mc.w <= 1e-4) discard_fragment();\n"
-             "    return float4((in.mp.xy / in.mp.w - in.mc.xy / in.mc.w) * float2(0.5, -0.5), 0.0, 0.0); }\n";
+             "    float2 m = (in.mp.xy / in.mp.w - in.mc.xy / in.mc.w) * float2(0.5, -0.5);\n"
+             "    if (any(!isfinite(m))) discard_fragment();\n"
+             "    return float4(m, 0.0, 0.0); }\n";
         NSError *error = nil;
         id<MTLLibrary> lib = [mtl newLibraryWithSource:src options:nil error:&error];
         if (!lib) bl_fatal("motion shader: %s", error.localizedDescription.UTF8String);
@@ -6477,7 +7275,7 @@ static void motion_run(BLRender *e, id<MTLTexture> depth, NSUInteger w, NSUInteg
     float k[2] = {view_proj.alpha, view_proj.beta};
     [e setFragmentBytes:k length:sizeof k atIndex:0];
     [e setVertexBuffer:zero_buffer offset:0 atIndex:16];
-    unsigned long drawn = 0;
+    unsigned long drawn = 0, rigid = 0;
     for (BLMotionDraw *m in list) {
         struct pipe_key pk;
         memset(&pk, 0, sizeof pk);
@@ -6500,7 +7298,7 @@ static void motion_run(BLRender *e, id<MTLTexture> depth, NSUInteger w, NSUInteg
             d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
             NSError *error = nil;
             p = vf ? [mtl newRenderPipelineStateWithDescriptor:d error:&error] : nil;
-            if (!p) fprintf(stderr, "[metal] TAA: a character's motion pipeline failed: %s\n",
+            if (!p) fprintf(stderr, "[metal] TAA: an own motion pipeline failed: %s\n",
                             error ? error.localizedDescription.UTF8String : "the shader does not compile");
             pipes[kd] = p ? p : [NSNull null];
         }
@@ -6513,16 +7311,21 @@ static void motion_run(BLRender *e, id<MTLTexture> depth, NSUInteger w, NSUInteg
         [e setVertexBytes:m->cp.bytes length:m->cp.length atIndex:26];
         [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:m->ic indexType:m->it indexBuffer:m->ib
                indexBufferOffset:m->io instanceCount:1 baseVertex:m->bv baseInstance:0];
-        drawn++;
+        drawn++, rigid += m->rigid;
     }
-    if (drawn && !motion_shown++) fprintf(stderr, "[metal] TAA: characters' own motion, %lu draws\n", drawn);
+    taa_own += drawn, taa_own_rigid += rigid;
+    if (drawn && !motion_shown++) fprintf(stderr, "[metal] TAA: own motion, %lu draws\n", drawn);
+    static unsigned long rigid_shown;
+    if (rigid && !rigid_shown++) fprintf(stderr, "[metal] TAA: moving objects' own motion, %lu draws\n", rigid);
 }
 
-// Between frames: this frame's characters become last frame's (BLMotionDraw).
+// Between frames: this frame's draws become last frame's (BLMotionDraw).
 static void motion_frame_end(void)
 {
     motion_last = motion_seen;
     motion_seen = [NSMutableDictionary new];
+    rigid_last = rigid_seen;
+    rigid_seen = [NSMutableDictionary new];
     [motion_count removeAllObjects];
     motion_draws = nil;
     motion_now = nil;
@@ -6609,13 +7412,26 @@ static int taa_motion(id<MTLTexture> depth, NSUInteger w, NSUInteger h, NSUInteg
 static int taa_resolve(id<MTLTexture> color, id<MTLTexture> out)
 {
     NSUInteger w = color.width, h = color.height;
-    int fsr = upscaler == UPSCALER_FSR4, none = upscaler == UPSCALER_NONE;
+    int fsr = upscaler == UPSCALER_FSR4, none = upscaler == UPSCALER_NONE, ms = upscaler == UPSCALER_MTSR;
     NSUInteger ow = none ? w : out.width, oh = none ? h : out.height;
-    if ((fsr ? !fsr4 : !taa_scaler) || taa_in.width != w || taa_in.height != h || taa_out.width != ow ||
+    if ((fsr ? !fsr4 : none ? fsr3.w != w || fsr3.h != h : ms ? !mtsr : !taa_scaler) || taa_in.width != w || taa_in.height != h || taa_out.width != ow ||
         taa_out.height != oh)
         return 0;
     uint32_t r[4] = {0, 0, (uint32_t)w, (uint32_t)h};
-    stretch_draw(color, r, taa_in, r, 0);
+    if (!taa_bad) {
+        taa_bad = [mtl newBufferWithLength:8 options:MTLResourceStorageModeShared];
+        memset(taa_bad.contents, 0, 8);
+    }
+    MTL4RenderPassDescriptor *cp = [MTL4RenderPassDescriptor new];
+    cp.colorAttachments[0].texture = taa_in;
+    cp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    cp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    BLRender *ce = stat_render(cp, __func__);
+    [ce setRenderPipelineState:taa_pipeline(3, taa_in.pixelFormat)];
+    [ce setFragmentTexture:color atIndex:0];
+    [ce setFragmentBuffer:taa_bad offset:0 atIndex:0];
+    [ce drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [ce endEncoding];
     mtl4_track(taa_in), mtl4_track(taa_z), mtl4_track(taa_mv), mtl4_track(taa_out);
     if (fsr) {
         // The options' Sharpening box turns FSR 4's own sharpening off too.
@@ -6624,6 +7440,10 @@ static int taa_resolve(id<MTLTexture> color, id<MTLTexture> out)
                              taa_jitter_sign * taa_jitter[0], taa_jitter_sign * taa_jitter[1], (float)w, (float)h,
                              1, rcas, rcas > 0, taa_reset != 0, false, true};
         if (!fsr4_encode(fsr4, command_buffer(), &f)) bl_fatal("FSR 4: %s", fsr4_error(fsr4));
+    } else if (none) {
+        fsr3_encode(taa_out, taa_jitter_sign * taa_jitter[0], taa_jitter_sign * taa_jitter[1], taa_reset != 0);
+    } else if (ms) {
+        mtsr_encode(w, h, taa_jitter_sign * taa_jitter[0], taa_jitter_sign * taa_jitter[1]);
     } else {
         taa_scaler.colorTexture = taa_in;
         taa_scaler.depthTexture = taa_z;
@@ -6639,6 +7459,8 @@ static int taa_resolve(id<MTLTexture> color, id<MTLTexture> out)
         taa_scaler.reset = taa_reset;
         [taa_scaler encodeToCommandBuffer:command_buffer()];
     }
+    if (mblur_now) mblur_run(taa_out, taa_z);
+    mblur_now = 0;
     // Colour only: the game never clears the back buffer, so its alpha (which the scaler
     // need not keep) stays the game's own for the next frame's draws. With None, into the
     // world view's own texture (the scaler has read it) and that stretched to `out`.
@@ -6871,8 +7693,11 @@ static void dof_run(id<MTLTexture> color, id<MTLTexture> depth, MTL4RenderPassDe
 // filter does it: the largest motion over 16-pixel tiles and their neighbours, so a moving
 // arm smears over the still wall beside it; then 12 taps along that motion, each counted
 // where its own blur reaches the pixel when it lies in front, the pixel's when behind
-// (mblur_vel, mblur_tile, mblur_near, mblur_main). Runs after the depth of field, before the
-// scaler, view model and HUD.
+// (mblur_vel, mblur_tile, mblur_near, mblur_main). Runs on the scaler's result, before the
+// view model and HUD: blurred before it, the smear lay over still pixels whose motion said
+// nothing moved there, so the scaler kept it in its history and moving things left a trail
+// of copies behind them. The motion is worked out at the world view's size and the blur
+// drawn at the scaler's (ratio).
 
 #define MBLUR_SHUTTER (1.0f / 120)
 #define MBLUR_MOST 0.03f
@@ -6899,12 +7724,14 @@ struct mblur_params {
     float size[2], offset[2];
     float alpha, beta, scale, most;
     float view_from, view_full, frame, tile;
+    float out[2], ratio[2];  // the picture's size, and it over the world view's
 };
 
 static NSString *const mblur_source =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
-     "struct MP { float4x4 reproj; float2 size, offset; float alpha, beta, scale, most, view_from, view_full, frame, tile; };\n"
+     "struct MP { float4x4 reproj; float2 size, offset; float alpha, beta, scale, most, view_from, view_full, frame, tile;\n"
+     "            float2 out, ratio; };\n"
      "struct V { float4 pos [[position]]; };\n"
      "vertex V mblur_vs(uint id [[vertex_id]]) {\n"
      "    V v; float2 t = float2((id << 1) & 2, id & 2); v.pos = float4(t * 2.0 - 1.0, 0.0, 1.0); return v; }\n"
@@ -6954,24 +7781,24 @@ static NSString *const mblur_source =
      "                           texture2d<float> vel [[texture(2)]], texture2d<float> nearest [[texture(3)]],\n"
      "                           constant MP &p [[buffer(0)]]) {\n"
      "    constexpr sampler ls(filter::linear, address::clamp_to_edge);\n"
-     "    uint2 ip = uint2(in.pos.xy);\n"
+     "    uint2 ip = uint2(in.pos.xy), ir = uint2(min(in.pos.xy / p.ratio, p.size - 1.0));\n"
      "    float4 c0 = src.read(ip);\n"
-     "    float2 vn = nearest.read(ip / uint(p.tile)).xy;\n"
+     "    float2 vn = nearest.read(ir / uint(p.tile)).xy * p.ratio;\n"
      "    float ln = length(vn);\n"
      "    if (!(ln >= 0.5) || !isfinite(ln) || any(!isfinite(c0.rgb))) return c0;\n"
-     "    float w0 = lin(p, z.read(ip));\n"
-     "    float lc = length(vel.read(ip).xy);\n"
+     "    float w0 = lin(p, z.read(ir));\n"
+     "    float lc = length(vel.read(ir).xy * p.ratio);\n"
      "    float j = fract(52.9829189 * fract(dot(in.pos.xy + p.frame * 5.588238, float2(0.06711056, 0.00583715)))) - 0.5;\n"
      "    float3 sum = c0.rgb / max(lc, 1.0); float ws = 1.0 / max(lc, 1.0);\n"
      "    for (int i = 0; i < 12; i++) {\n"
      "        float t = ((float(i) + 0.5 + j) / 12.0 - 0.5) * ln;\n"
      "        float2 q = in.pos.xy + vn / ln * t;\n"
-     "        uint2 iq = uint2(clamp(q, float2(0.0), p.size - 1.0));\n"
-     "        float ws_ = lin(p, z.read(iq)), ls_ = length(vel.read(iq).xy);\n"
+     "        uint2 iq = uint2(clamp(q / p.ratio, float2(0.0), p.size - 1.0));\n"
+     "        float ws_ = lin(p, z.read(iq)), ls_ = length(vel.read(iq).xy * p.ratio);\n"
      "        float front = saturate((w0 - ws_) / (0.02 * w0 + 1.0)), back = 1.0 - front;\n"
      "        float at = abs(t);\n"
      "        float w = front * saturate(1.0 - at / max(0.5 * ls_, 0.5)) + back * saturate(1.0 - at / max(0.5 * lc, 0.5));\n"
-     "        float3 c = src.sample(ls, q / p.size).rgb;\n"
+     "        float3 c = src.sample(ls, q / p.out).rgb;\n"
      "        if (any(!isfinite(c)) || !(w > 0.0)) continue;\n"
      "        sum += c * w, ws += w;\n"
      "    }\n"
@@ -7002,13 +7829,13 @@ static id<MTLTexture> mblur_texture(int i, MTLPixelFormat pf, NSUInteger w, NSUI
     return t[i];
 }
 
-// From pass(), on the pass that ends the world view, after the depth of field: the
-// picture blurred along what moves; then the pass reopened as it was.
-static void mblur_run(id<MTLTexture> color, id<MTLTexture> depth, MTL4RenderPassDescriptor *d)
+// From taa_resolve, on the scaler's result `color` (the window's size when upscaling),
+// with the world view's depth: the picture blurred along what moves.
+static void mblur_run(id<MTLTexture> color, id<MTLTexture> depth)
 {
-    if (!taa_mv || taa_mv.width != color.width || taa_mv.height != color.height) return;
-    [enc endEncoding];
-    NSUInteger w = color.width, h = color.height, tw = (w + MBLUR_TILE - 1) / MBLUR_TILE, th = (h + MBLUR_TILE - 1) / MBLUR_TILE;
+    if (!taa_mv || taa_mv.width != depth.width || taa_mv.height != depth.height) return;
+    NSUInteger w = depth.width, h = depth.height, tw = (w + MBLUR_TILE - 1) / MBLUR_TILE, th = (h + MBLUR_TILE - 1) / MBLUR_TILE;
+    NSUInteger ow = color.width, oh = color.height;
     struct mblur_params a;
     memcpy(a.reproj, ssr_reproj.reproj, sizeof a.reproj);
     a.size[0] = (float)w, a.size[1] = (float)h;
@@ -7016,7 +7843,8 @@ static void mblur_run(id<MTLTexture> color, id<MTLTexture> depth, MTL4RenderPass
     a.alpha = view_proj.alpha, a.beta = view_proj.beta, a.scale = mblur_scale, a.most = MBLUR_MOST * (float)h;
     a.view_from = MBLUR_VIEW_FROM * (float)h, a.view_full = MBLUR_VIEW_FULL * (float)h;
     a.frame = (float)(frames % 64), a.tile = MBLUR_TILE;
-    id<MTLTexture> copy = mblur_texture(0, color.pixelFormat, w, h), vel = mblur_texture(1, MTLPixelFormatRG16Float, w, h);
+    a.out[0] = (float)ow, a.out[1] = (float)oh, a.ratio[0] = (float)ow / w, a.ratio[1] = (float)oh / h;
+    id<MTLTexture> copy = mblur_texture(0, color.pixelFormat, ow, oh), vel = mblur_texture(1, MTLPixelFormatRG16Float, w, h);
     id<MTLTexture> tiles = mblur_texture(2, MTLPixelFormatRG16Float, tw, th), nearest = mblur_texture(3, MTLPixelFormatRG16Float, tw, th);
     BLCompute *c = stat_compute("mblur");
     [c copyFromTexture:color toTexture:copy];
@@ -7055,8 +7883,8 @@ static void mblur_run(id<MTLTexture> color, id<MTLTexture> depth, MTL4RenderPass
     BLRender *e = stat_render(rp, "mblur");
     [e setRenderPipelineState:p];
     [e setCullMode:MTLCullModeNone];
-    [e setViewport:(MTLViewport){0, 0, w, h, 0, 1}];
-    [e setScissorRect:(MTLScissorRect){0, 0, w, h}];
+    [e setViewport:(MTLViewport){0, 0, ow, oh, 0, 1}];
+    [e setScissorRect:(MTLScissorRect){0, 0, ow, oh}];
     [e setFragmentTexture:copy atIndex:0];
     [e setFragmentTexture:depth atIndex:1];
     [e setFragmentTexture:vel atIndex:2];
@@ -7064,10 +7892,6 @@ static void mblur_run(id<MTLTexture> color, id<MTLTexture> depth, MTL4RenderPass
     [e setFragmentBytes:&a length:sizeof a atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
-    for (int i = 0; i < 4; i++)
-        if (d.colorAttachments[i].texture) d.colorAttachments[i].loadAction = MTLLoadActionLoad;
-    d.depthAttachment.loadAction = d.stencilAttachment.loadAction = MTLLoadActionLoad;
-    enc = stat_render(d, "pass");
 }
 
 // --- frame generation ------------------------------------------------------------------
@@ -7091,6 +7915,7 @@ static float fg_jitter[2], fg_proj[4];
 static int fg_make(NSUInteger w, NSUInteger h, NSUInteger ow, NSUInteger oh)
 {
     if (fg && fg.inputWidth == w && fg.inputHeight == h && fg.outputWidth == ow && fg.outputHeight == oh) return 1;
+    fx_retire(fg);
     fg = nil;
     fg_noted = fg_noted_before = -10;
     if (![MTLFXFrameInterpolatorDescriptor supportsMetal4FX:mtl]) {
@@ -7132,6 +7957,7 @@ static int fg_make(NSUInteger w, NSUInteger h, NSUInteger ow, NSUInteger oh)
 // (the back buffer's window-sized texture); `reset` when it started its history again.
 static void fg_note(id<MTLTexture> world, int reset)
 {
+    if (env_framegen && fps_max <= 0) LOG_ONCE("[metal] frame generation: off, as it needs a frame cap (BL_FPS_MAX=0)\n");
     if (!env_framegen || fps_max <= 0 || !(layer || getenv("BL_DUMP_DIR"))) return;
     if (!fg_make(taa_mv.width, taa_mv.height, world.width, world.height)) return;
     fg_at ^= 1;
@@ -7175,11 +8001,20 @@ static void world_up(struct d3d_state *s, MTL4RenderPassDescriptor *d)
 }
 
 // Before the renderer's own drawing over the HUD (the pause menu's backdrop, the HUD's
-// images): the world view brought up to the window's size first, if the game's drawing
-// since it ended has not.
+// images): the world view's effects run and drawn in, as the first draw of the HUD would
+// (post_before_draw), so they do not take the HUD for part of the world (the health and blood
+// vials, drawn by bl_hud before the game's own HUD, were lighting the street); and the world
+// view brought up to the window's size first, if the game's drawing since it ended has not.
+static void post_run(struct d3d_state *s);
 static void world_end_now(struct d3d_state *s)
 {
-    if (world_low && view_state == 2 && s->render_target[0] == s->back_buffer) pass(s), end_pass();
+    if (s->render_target[0] != s->back_buffer) return;
+    if (view_state == 1) {
+        post_run(s);
+        if (ao_result || post_result || taa_pending || world_low) pass(s), end_pass();
+        return;
+    }
+    if (world_low && view_state == 2) pass(s), end_pass();
 }
 
 // From present: a world view drawn smaller that no pass on the back buffer brought up to
@@ -7199,8 +8034,11 @@ static void world_finish(void)
 }
 
 // From present: the next frame's offset; a frame the scaler did not see breaks the history.
+void bl_audio_note_listener(const float pos[3], const float m[4][4]);  // traced_audio.c
+
 static void taa_frame_end(void)
 {
+    fx_retire(nil);
     static float scale = 2;  // BL_TAA_JITTER: the span in pixels, negative flipped for MetalFX
     static int resolved;
     // Upscaling: the whole pixel, and more steps to the pattern (8 for each window pixel a
@@ -7215,16 +8053,83 @@ static void taa_frame_end(void)
     }
     unsigned phases = r < 1 ? (unsigned)ceilf(8 / (r * r)) : 8;
     if (scale == 2) scale = getenv("BL_TAA_JITTER") ? (float)atof(getenv("BL_TAA_JITTER")) : 0;
-    float span = scale ? fabsf(scale) : r < 1 ? 1.0f : 0.5f;
+    // FSR 3 at native (None, fsr3_native.inc) takes the whole pixel it is made for. MTSR at
+    // native takes half, as MetalFX and FSR 4 do: a whole pixel's pattern settled softer.
+    float span = scale ? fabsf(scale) : r < 1 || upscaler == UPSCALER_NONE ? 1.0f : 0.5f;
     taa_jitter_sign = scale < 0 ? -1 : 1;
     resolved += taa_done;
     if (frames % 100 == 0) {
         fprintf(stderr, "[metal] TAA: %d of the last 100 frames through the scaler\n", resolved);
+        if (resolved) {
+            uint32_t *bad = taa_bad ? taa_bad.contents : NULL;
+            fprintf(stderr, "[metal] TAA: its input: %u pixels not finite; own motion %.1f draws a frame (%.1f moving objects)\n",
+                    bad ? bad[0] : 0, (double)taa_own / resolved, (double)taa_own_rigid / resolved);
+            if (bad) bad[0] = 0;
+        }
+        taa_own = taa_own_rigid = 0;
         resolved = 0;
     }
+    // BL_TAA_DUMP=n: every nth frame through the scaler, its input, motion and result to
+    // BL_DUMP_DIR as taa_<slot>_in.png, _mv.png (taa_mv_show) and _out.png (and with
+    // Upscaler None FSR 3's reactive mask, _reactive.png), over the oldest
+    // of 80 slots, so quitting just after something keeps the last of it.
+    // BL_TAA_DUMP_FROM=f: none before frame f.
+    static int dump_every = -1, dumped, since;
+    static long dump_from;
+    if (dump_every < 0) {
+        dump_every = getenv("BL_TAA_DUMP") ? atoi(getenv("BL_TAA_DUMP")) : 0;
+        dump_from = getenv("BL_TAA_DUMP_FROM") ? atol(getenv("BL_TAA_DUMP_FROM")) : 0;
+    }
+    if (dump_every > 0 && taa_done && (long)frames >= dump_from && ++since >= dump_every) {
+        since = 0;
+        int slot = dumped++ % 80;
+        end_pass();  // the frame's open pass first: one encoder at a time
+        static id<MTLTexture> mv;
+        if (!mv || mv.width != taa_mv.width || mv.height != taa_mv.height) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                         width:taa_mv.width
+                                                                                        height:taa_mv.height
+                                                                                     mipmapped:NO];
+            td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            td.storageMode = MTLStorageModePrivate;
+            mv = [mtl newTextureWithDescriptor:td];
+        }
+        MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+        rp.colorAttachments[0].texture = mv;
+        rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        BLRender *e = stat_render(rp, __func__);
+        [e setRenderPipelineState:taa_pipeline(4, mv.pixelFormat)];
+        [e setFragmentTexture:taa_mv atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [e endEncoding];
+        const char *dir = getenv("BL_DUMP_DIR") ? getenv("BL_DUMP_DIR") : ".";
+        id<MTLTexture> all[3] = {taa_in, mv, taa_out};
+        static const char *const names[3] = {"in", "mv", "out"};
+        for (int i = 0; i < 3; i++) {
+            char path[1024];
+            snprintf(path, sizeof path, "%s/taa_%02d_%s.png", dir, slot, names[i]);
+            write_png(read_target(all[i]), all[i].width, all[i].height, path);
+        }
+        if (reactive_frame == frames || fsr3.react_on) {  // FSR 3's reactive mask (Upscaler None)
+            char path[1024];
+            snprintf(path, sizeof path, "%s/taa_%02d_reactive.png", dir, slot);
+            id<MTLTexture> rt = fsr3.react_on ? fsr3.react : reactive_texture(taa_in);
+            write_png(read_target(rt), rt.width, rt.height, path);
+        }
+        static const char *const fx_names[5] = {"ao", "contact", "shadow", "ssr", "bounce"};
+        for (int i = 0; i < 5; i++)
+            if (taa_fx[i]) {
+                char path[1024];
+                snprintf(path, sizeof path, "%s/taa_%02d_%s.png", dir, slot, fx_names[i]);
+                write_png(read_target(taa_fx[i]), taa_fx[i].width, taa_fx[i].height, path);
+            }
+    }
     if (!taa_done) taa_have_prev = 0, taa_reset = 1;
-    // The world camera for the next frame's note_projection (taa_world_cam).
-    if (taa_world_cam(view_cam_last) >= 0) view_cam_known = 1;
+    // The world camera for the next frame's note_projection (taa_world_cam), and for the
+    // traced room echo (traced_audio.c) where the player hears from.
+    int world_cam = taa_world_cam(view_cam_last);
+    if (world_cam >= 0) view_cam_known = 1, bl_audio_note_listener(view_cam_last, taa_cams[world_cam].m);
     taa_done = 0, taa_pending = 0, taa_ncams = 0;
     taa_phase = taa_phase % phases + 1;
     taa_jitter[0] = span * (halton(taa_phase, 2) - 0.5f);
@@ -7578,14 +8483,20 @@ static void exposure_run(id<MTLTexture> color)
 //   OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 //
 // The light is gathered with the ambient occlusion (ao_main_il), along its slices'
-// steps and 6 more a side out to BL_SSIL_RADIUS: each step's colour counts for the
+// steps and 10 more a side out to BL_SSIL_RADIUS or the screen's edge, spaced out
+// exponentially (dense near, sparse far): each step's light counts for the
 // sectors of the slice it is the first to cover (Therrien, Levesque and Gilet 2023's
 // indirect light from the same visibility bitmasks), so what is nearer hides what is
 // behind it and the depth is walked once for both. What stays from Godot's: the depth
 // edges and its smart blur. Everything on screen gives back its light, the map's own
 // surfaces too, as ReShade's RTGI has it (the lightmaps' own bounced light is counted
-// again: BL_SSIL_STRENGTH sets how much shows). The colour is this frame's world view as a half-resolution copy with mipmaps, read at a
-// level that grows with the step. Each surface's own colour comes from the game's
+// again: BL_SSIL_STRENGTH sets how much shows). A step's thickness (how far behind a
+// surface it hides what lies there) grows with its distance. The light it reads is this
+// frame's world view made into a source (ssil_vol0, ssil_vol): a quarter-resolution
+// copy in five levels, each blurred only over its own surface (taps weighted by how near
+// they lie to its plane), with the surfaces' facing beside it, so a step reads a level
+// that grows with its length, blurred without bleeding across edges, and a wall facing
+// away gives nothing. Each surface's own colour comes from the game's
 // shaders, which also write it (albedo_texture, d3d_shader_variant albedo), and post_apply
 // multiplies by that. Last frame's bounced light is added into the colour it reads, on
 // the surfaces' colour as post_apply adds it, so light bounces on again from what it lit
@@ -7593,12 +8504,12 @@ static void exposure_run(id<MTLTexture> color)
 // The half-resolution result is brought to full resolution guided by the depth buffer, so it
 // does not leak across the outlines of things in front. BL_SSIL=1 turns it on (the
 // options' check box), BL_SSIL=show shows the bounced light alone and BL_SSIL=albedo the
-// surfaces' colour; BL_SSIL_RADIUS (world units, default 384), BL_SSIL_STRENGTH (default
-// 3), BL_SSIL_BLUR (filter passes, default 4). Under TAA the occlusion's pattern turns each
+// surfaces' colour; BL_SSIL_RADIUS (world units, default 2000), BL_SSIL_STRENGTH (default
+// 3), BL_SSIL_BLUR (filter passes, default 5). Under TAA the occlusion's pattern turns each
 // frame and the result is added up over up to 32 frames (ssil_history), with how much its
 // brightness varies from frame to frame. The filter after (ssil_filter) is an edge-avoiding
 // a-trous wavelet guided by that variance (Schied et al. 2017, "Spatiotemporal
-// Variance-Guided Filtering"): 5x5 taps 1, 2, 4 and 8 pixels apart, each weighted by how
+// Variance-Guided Filtering"): 5x5 taps 1, 2, 4, 8 and 16 pixels apart, each weighted by how
 // well its depth fits this pixel's surface and how close its brightness is, measured in
 // the noise that is left. A settled pixel has little noise left and keeps its detail; one
 // just uncovered, with few frames behind it, is noisy and is spread wide.
@@ -7611,16 +8522,17 @@ struct ssil_params {
     float full[2];                 // full-resolution size
     float use_mv, pad;             // 1: last frame's reprojected (TAA's motion vectors); -1: the
                                    // history starts again (ssil_history)
-    float step;                    // ssil_filter: its taps' spacing in pixels
+    float step;                    // ssil_filter: its taps' spacing in pixels; ssil_vol: the level it makes
     float first;                   // ssil_filter: 0 a later pass, 1 the first on this frame's
                                    // alone, 2 the first on the history (alpha: its frames)
+    float p00, p11;                // projection scales in x and y
 };
 
 static NSString *const ssil_source =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
      "struct SLP { float2 hsize, px; float edge_sharpness, feedback, alpha, beta; float2 full; float use_mv, pad;\n"
-     "             float step, first; };\n"
+     "             float step, first, p00, p11; };\n"
      "constant float SSIL_FRAMES = 32.0;\n"
      "static float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }\n"
      // The gather leaves a few pixels not finite (at the picture's corners); taken as no
@@ -7649,6 +8561,79 @@ static NSString *const ssil_source =
      "        if (all(q >= 0.0) && all(q <= 1.0) && all(isfinite(b))) col += a.feedback * b * min(alb.sample(s, uv).rgb, 0.8);\n"
      "    }\n"
      "    return float4(col, 1.0); }\n"
+     // The bounced light's source (ssil_volume), at a quarter of the full resolution, in
+     // SSIL_LEVELS levels. Level 0: each 2x2 of that picture, each pixel weighted by how near
+     // it lies to the plane of the nearest of them (and that one to its own plane), the sky
+     // left out; beside it (dir) their facing from the depth, times their brightness, and
+     // the brightness; and (geo) the nearest one's facing and view depth, for the levels
+     // after. Level k: level k - 1's 3x3 taps 2^(k-1) texels apart, weighted the same way by
+     // the plane through this one. So the light far samples read is blurred over its own
+     // surface, not across the edges of things in front.
+     "static float3 hpos(constant SLP &a, float2 c, float w) {\n"  // c: half-resolution pixels
+     "    float2 ndc = float2(c.x * 2.0 / a.hsize.x - 1.0, 1.0 - c.y * 2.0 / a.hsize.y);\n"
+     "    return float3(ndc.x * w / a.p00, ndc.y * w / a.p11, w); }\n"
+     "static float3 hat(constant SLP &a, texture2d<float> zt, int2 p) {\n"
+     "    p = clamp(p, int2(0), int2(a.hsize) - 1);\n"
+     "    float w = zt.read(uint2(p)).x;\n"
+     "    return hpos(a, float2(p) + 0.5, w <= 0.0 ? 1e6 : w); }\n"
+     "static float3 hnormal(constant SLP &a, texture2d<float> zt, int2 p, float3 P) {\n"
+     "    float3 l = hat(a, zt, p - int2(1, 0)), r = hat(a, zt, p + int2(1, 0));\n"
+     "    float3 u = hat(a, zt, p - int2(0, 1)), b = hat(a, zt, p + int2(0, 1));\n"
+     "    float3 dx = abs(r.z - P.z) < abs(P.z - l.z) ? r - P : P - l;\n"
+     "    float3 dy = abs(b.z - P.z) < abs(P.z - u.z) ? b - P : P - u;\n"
+     "    float3 N = normalize(cross(dx, dy));\n"
+     "    return dot(N, P) > 0.0 ? -N : N; }\n"
+     "static float plane_w(float3 P, float3 N, float3 P0, float3 N0, float z0) {\n"
+     "    float pd = max(abs(dot(P - P0, N0)), abs(dot(P - P0, N))) / z0 * 16.0;\n"
+     "    return exp(-pd * pd); }\n"
+     "kernel void ssil_vol0(texture2d<float> pic [[texture(0)]], texture2d<float> zt [[texture(1)]],\n"
+     "                      texture3d<float, access::read_write> rad [[texture(2)]],\n"
+     "                      texture3d<float, access::read_write> dir [[texture(3)]],\n"
+     "                      texture2d<float, access::write> geo [[texture(4)]], constant SLP &a [[buffer(0)]],\n"
+     "                      uint2 g [[thread_position_in_grid]]) {\n"
+     "    if (g.x >= rad.get_width() || g.y >= rad.get_height()) return;\n"
+     "    int2 hs = int2(a.hsize) - 1, b = int2(g) * 2, c = b;\n"
+     "    float zc = 1e30;\n"
+     "    for (int k = 0; k < 4; k++) {\n"
+     "        int2 q = min(b + int2(k & 1, k >> 1), hs);\n"
+     "        float z = zt.read(uint2(q)).x;\n"
+     "        if (z > 0.0 && z < zc) zc = z, c = q;\n"
+     "    }\n"
+     "    if (zc > 1e29) { rad.write(0.0, uint3(g, 0)), dir.write(0.0, uint3(g, 0)), geo.write(0.0, g); return; }\n"
+     "    float3 P0 = hat(a, zt, c), N0 = hnormal(a, zt, c, P0), sum = 0.0;\n"
+     "    float4 ds = 0.0;\n"
+     "    float ws = 0.0;\n"
+     "    for (int k = 0; k < 4; k++) {\n"
+     "        int2 q = min(b + int2(k & 1, k >> 1), hs);\n"
+     "        if (zt.read(uint2(q)).x <= 0.0) continue;\n"
+     "        float3 P = hat(a, zt, q), N = hnormal(a, zt, q, P), col = pic.read(uint2(q)).rgb;\n"
+     "        float w = plane_w(P, N, P0, N0, zc), y = luma(col);\n"
+     "        sum += col * w, ds += float4(N * y, y) * w, ws += w;\n"
+     "    }\n"
+     "    rad.write(float4(sum / ws, 1.0), uint3(g, 0)), dir.write(ds / ws, uint3(g, 0)), geo.write(float4(N0, zc), g); }\n"
+     "kernel void ssil_vol(texture3d<float, access::read_write> rad [[texture(2)]],\n"
+     "                     texture3d<float, access::read_write> dir [[texture(3)]],\n"
+     "                     texture2d<float> geo [[texture(4)]], constant SLP &a [[buffer(0)]],\n"
+     "                     uint2 g [[thread_position_in_grid]]) {\n"
+     "    int2 vs = int2(rad.get_width(), rad.get_height());\n"
+     "    if (int(g.x) >= vs.x || int(g.y) >= vs.y) return;\n"
+     "    uint k = uint(a.step);\n"
+     "    float4 g0 = geo.read(g);\n"
+     "    if (g0.w <= 0.0) { rad.write(0.0, uint3(g, k)), dir.write(0.0, uint3(g, k)); return; }\n"
+     "    float3 P0 = hpos(a, float2(g) * 2.0 + 1.0, g0.w);\n"
+     "    float4 sum = 0.0, ds = 0.0;\n"
+     "    float ws = 0.0;\n"
+     "    int dil = 1 << (k - 1u);\n"
+     "    for (int j = -1; j <= 1; j++)\n"
+     "        for (int i = -1; i <= 1; i++) {\n"
+     "            int2 q = int2(g) + int2(i, j) * dil;\n"
+     "            if (any(q < 0) || any(q >= vs)) continue;\n"
+     "            float4 gq = geo.read(uint2(q));\n"
+     "            if (gq.w <= 0.0) continue;\n"
+     "            float w = plane_w(hpos(a, float2(q) * 2.0 + 1.0, gq.w), gq.xyz, P0, g0.xyz, g0.w);\n"
+     "            sum += rad.read(uint3(uint2(q), k - 1u)) * w, ds += dir.read(uint3(uint2(q), k - 1u)) * w, ws += w;\n"
+     "        }\n"
+     "    rad.write(ws > 0.0 ? sum / ws : 0.0, uint3(g, k)), dir.write(ws > 0.0 ? ds / ws : 0.0, uint3(g, k)); }\n"
      // The filter (one pass): 5x5 taps a.step pixels apart (the B3 spline's 1/16, 1/4, 3/8),
      // each weighted by how far its view depth is from the plane through this pixel (the
      // smaller-sided depth slopes, so a floor seen edge-on still counts) and by how far its
@@ -7774,10 +8759,11 @@ static NSString *const ssil_source =
 
 // kind 0: colour copy; 1: filter; 2: the blend with last frame's; 3: to full resolution.
 // (The bounced light itself is gathered with the occlusion, ao_main_il.)
+static id<MTLLibrary> ssil_library;
 static id<MTLRenderPipelineState> ssil_pipeline(int kind)
 {
     static id<MTLRenderPipelineState> cache[4];
-    static id<MTLLibrary> lib;
+#define lib ssil_library
     if (cache[kind]) return cache[kind];
     if (!lib) {
         NSError *error = nil;
@@ -7794,6 +8780,7 @@ static id<MTLRenderPipelineState> ssil_pipeline(int kind)
     NSError *error = nil;
     id<MTLRenderPipelineState> p = [mtl newRenderPipelineStateWithDescriptor:d error:&error];
     if (!p) bl_fatal("bounced light pipeline: %s", error.localizedDescription.UTF8String);
+#undef lib
     return cache[kind] = p;
 }
 
@@ -7833,34 +8820,72 @@ static void ssil_pass(int kind, id<MTLTexture> target, id<MTLTexture> target2, i
     [e endEncoding];
 }
 
+// The bounced light's source (ssil_vol0, ssil_vol): its light and its facing, SSIL_LEVELS
+// levels at a quarter of the full resolution, and the facing and depth of each texel.
+static id<MTLTexture> ssil_vol_texture(int i, NSUInteger w, NSUInteger h)
+{
+    MTLPixelFormat pf = i == 2 ? MTLPixelFormatRGBA32Float : MTLPixelFormatRGBA16Float;
+    id<MTLTexture> t = ssil_volume[i];
+    if (!t || t.width != w || t.height != h) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:w height:h mipmapped:NO];
+        if (i < 2) td.textureType = MTLTextureType3D, td.depth = SSIL_LEVELS;
+        td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        td.storageMode = MTLStorageModePrivate;
+        t = ssil_volume[i] = [mtl newTextureWithDescriptor:td];
+    }
+    return t;
+}
+
 // Before the occlusion (ao_occlusion gathers the bounced light): the picture the light
-// bounces off, from the world view `color` (half resolution, mipmapped), and the
-// occlusion's bounced-light parameters in *ap.
+// bounces off, from the world view `color` (half resolution), its source made from it
+// (returned: its light; ssil_volume[1] its facing), and the occlusion's bounced-light
+// parameters in *ap.
 static struct ssil_params ssil_frame;
 static id<MTLTexture> ssil_before;  // last frame's result (half resolution), bounced on
 static unsigned long ssil_before_frame;
-static id<MTLTexture> ssil_picture(id<MTLTexture> color, id<MTLTexture> depth, id<MTLTexture> albedo, struct ao_params *ap)
+static id<MTLTexture> ssil_picture(id<MTLTexture> color, id<MTLTexture> depth, id<MTLTexture> z, id<MTLTexture> albedo,
+                                   struct ao_params *ap)
 {
     NSUInteger hw = (NSUInteger)ap->half[0], hh = (NSUInteger)ap->half[1];
     struct ssil_params a = {{(float)hw, (float)hh}, {1.0f / (float)hw, 1.0f / (float)hh}, 1 - 0.98f, 0,
                             view_proj.alpha, view_proj.beta, {(float)depth.width, (float)depth.height},
-                            (float)taa_pending, 0};
+                            (float)taa_pending, 0, 0, 0, view_proj.p00, view_proj.p11};
     int again = ssil_before && ssil_before_frame == frames - 1 && !(taa_pending && taa_reset) &&
                 ssil_before.width == hw && ssil_before.height == hh;
     a.feedback = again ? 1.0f : 0;
-    id<MTLTexture> picture = ssil_texture(1, MTLPixelFormatRG11B10Float, hw, hh, 1);
+    id<MTLTexture> picture = ssil_texture(1, MTLPixelFormatRG11B10Float, hw, hh, 0);
     id<MTLTexture> color_in[4] = {color, again ? ssil_before : color, taa_pending ? taa_mv : color, albedo};
     ssil_pass(0, picture, nil, color_in, 4, &a);
-    BLCompute *blit = stat_compute(__func__);
-    [blit generateMipmapsForTexture:picture];
-    [blit endEncoding];
+    NSUInteger vw = (hw + 1) / 2, vh = (hh + 1) / 2;
+    id<MTLTexture> rad = ssil_vol_texture(0, vw, vh), dir = ssil_vol_texture(1, vw, vh), geo = ssil_vol_texture(2, vw, vh);
+    static id<MTLComputePipelineState> k0, k1;
+    ssil_pipeline(0);  // the library
+    kernel_of(ssil_library, @"ssil_vol0", &k0), kernel_of(ssil_library, @"ssil_vol", &k1);
+    BLCompute *e = stat_compute("ssil_volume");
+    [e setTexture:picture atIndex:0];
+    [e setTexture:z atIndex:1];
+    [e setTexture:rad atIndex:2];
+    [e setTexture:dir atIndex:3];
+    [e setTexture:geo atIndex:4];
+    MTLSize groups = MTLSizeMake((vw + 7) / 8, (vh + 7) / 8, 1), tg = MTLSizeMake(8, 8, 1);
+    [e setBytes:&a length:sizeof a atIndex:0];
+    [e setComputePipelineState:k0];
+    [e dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+    [e setComputePipelineState:k1];
+    for (int l = 1; l < SSIL_LEVELS; l++) {
+        a.step = (float)l;
+        [e setBytes:&a length:sizeof a atIndex:0];
+        [e dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+    }
+    [e endEncoding];
+    a.step = 0;
     ssil_frame = a;
     // Godot's settings, in world units (about 39 to the metre): fade out from 2000 to 8000.
     float from = 2000, to = 8000;
-    ap->il = 1, ap->il_radius = env_ssil_radius, ap->il_max_px = 0.6f * (float)hh;
-    ap->il_level = fminf(4, (float)(picture.mipmapLevelCount - 1));
+    ap->il = 1, ap->il_radius = env_ssil_radius, ap->il_max_px = (float)hw;
+    ap->il_level = SSIL_LEVELS - 1;
     ap->fade_mul = -1 / (to - from), ap->fade_add = from / (to - from) + 1;
-    return picture;
+    return rad;
 }
 
 // After the occlusion: its bounced light `out` (ssil_texture 2) added up over frames under
@@ -7913,17 +8938,1986 @@ static id<MTLTexture> ssil_run(id<MTLTexture> out, id<MTLTexture> edges, id<MTLT
     return full;
 }
 
+// The open map's glowing materials, by texture name (materials/..., lower case): its world
+// faces' and its static props' that are drawn unlit or lit from within (bl_bsp_texdata glow,
+// bl_glow), so the surfaces' colour can mark them (d3d_ps_params glow) and the global
+// illumination take them for lights. Made once a map's world has been read (bl_rebake_get).
+static NSDictionary<NSString *, NSNumber *> *glow_names;
+static int glow_names_gen = -1;
+static void glow_names_update(void)
+{
+    int gen = bl_rebake_gen();
+    if (glow_names_gen == gen) return;
+    const struct bl_rebake *r = bl_rebake_get(1, 1);
+    if (!r || !r->world) return;
+    const struct bl_bsp_world *w = r->world;
+    NSMutableDictionary<NSString *, NSNumber *> *d = [NSMutableDictionary new];
+    for (int i = 0; i < w->ntexdata; i++) {
+        const struct bl_bsp_texdata *t = &w->texdata[i];
+        if (!t->glow || !t->texture[0]) continue;
+        NSString *n = [[@"materials/" stringByAppendingString:@(t->texture)] lowercaseString];
+        d[[n stringByReplacingOccurrencesOfString:@"\\" withString:@"/"]] = @(t->glow);
+    }
+    for (int i = 0; w->glow && i < w->glow->ntris; i++) {
+        NSString *n = [@(w->glow->textures[w->glow->tex[i]]) lowercaseString];
+        n = [n stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
+        if (!d[n]) d[n] = @(w->glow->kind[i]);
+    }
+    glow_names = d, glow_names_gen = gen;
+    fprintf(stderr, "[gi] %s: %lu glowing materials\n", w->name, (unsigned long)d.count);
+}
+
+// Whether texture t's material glows on the open map (1 whole, 2 where its alpha says, 0 not).
+static int texture_glow(struct obj *t)
+{
+    if (!t || t->type != OBJ_TEXTURE || !t->tex_name) return 0;
+    int gen = bl_rebake_gen();
+    if (t->glow_gen == gen) return t->glow;
+    if (glow_names_gen != gen) return 0;
+    t->glow = [glow_names[[@(t->tex_name) lowercaseString]] intValue], t->glow_gen = gen;
+    return t->glow;
+}
+
+// --- screen-space global illumination ------------------------------------------------
+//
+// The options' "Global Illumination" (BL_GI): light thrown from everything on screen onto everything near it,
+// across the whole screen, so a sign lights the pavement under it, a red neon the wall and
+// the people beside it, a lit doorway the alley. Built in the way of the screen-space ray
+// traced GI shaders now standard in post-processing, in its own passes (Bounced Light is
+// separate and unchanged; the occlusion is XeGTAO's and untouched):
+//
+// 1. The light (gi_vol0, gi_vol): the world view brought to light units, its highlights
+//    expanded (gi_expand: what the game drew white was a light many times brighter than a
+//    white wall), at a quarter of the full resolution as first-order spherical harmonics
+//    per colour, so each texel knows which way its light faces; then four levels more,
+//    each blurred twice as wide only over its own surface (taps weighted by how near they
+//    lie to its plane), so a far sample reads light blurred to its size that never bleeds
+//    across the edge of something in front. The sky gives none. What glows (signs, lit
+//    windows: the open map's materials drawn unlit or lit from within, glow_names, marked
+//    in the surfaces' colour by bl_glow_tag) is a light however dim the game drew it: its
+//    colour times BL_GI_GLOW. Last frame's gathered light, followed back along the motion,
+//    is given back off each surface's colour too (at most 80% of it a bounce, so it stays
+//    bounded): a second bounce, so a sign's light on a wall goes on to the road. The levels
+//    are layers of 2D arrays, so a step reads one level (bilinear), the level nearest its
+//    size; the steps' lengths turn each frame, so the levels between show over frames.
+// 2. The gather (gi_trace, half resolution): GI_SLICES slices a pixel, turned each frame
+//    under TAA, each stepped out to the screen's edge on both sides, the steps spaced out
+//    exponentially (dense near, sparse far), the far ones reading the smaller depth copies
+//    (ao_depth_copies). Each step's depth makes a sector of the pixel's hemisphere (64 a
+//    slice, equal in cosine-weighted light) that it covers, from its front to its front
+//    plus a thickness that grows with its distance from the camera (Therrien, Levesque and
+//    Gilet 2023's visibility bitmasks); its light counts only for the sectors it is the
+//    first to cover, so what is nearer hides what lies behind it, and only from what faces
+//    the pixel (the harmonics evaluated towards it). Where two steps in a row lie on the same
+//    surface, the sectors between them count as covered too, half by each, so a sign or a
+//    window counts for all it covers, not only where a step lands. The result is the mean
+//    light reaching the pixel, cosine-weighted.
+// 3. The history (gi_history, under TAA): followed back along the camera's motion vectors,
+//    dropped where the depth there differs (something moved in or out from behind), kept
+//    within two standard deviations of this frame's 3x3, averaged over up to GI_FRAMES
+//    frames, with its brightness's mean and mean square for the filter.
+// 4. The filter (gi_filter, GI_PASSES passes): edge-avoiding a-trous 3x3 taps 1, 2, 4, 8 and
+//    16 pixels apart, each weighted by how near it lies to this pixel's plane, how alike
+//    its facing is and how close its brightness is in the noise left (Schied et al. 2017's
+//    variance guidance), the first pass keeping this pixel within its taps' range. The last
+//    scales it by BL_GI_STRENGTH and fades it out with distance.
+// 5. To full resolution (gi_upscale), guided by the depth buffer, with the traced light from
+//    what glows out of the gather's sight added first where the map has its surfaces for
+//    rays (rc_run, "radiance cascades"; the sign's light stays on the street as it leaves
+//    the screen); then post_apply lights
+//    each pixel by it: in light units the picture less most of the game's flat light (what
+//    light a pixel has up to a low level; BL_GI_AMBIENT of it stays), which the gather gives
+//    back from the directions it comes from, plus the gathered light times the surface's own
+//    colour (albedo_texture), characters included. BL_GI=show: the gathered light alone, on
+//    grey.
+
+#define GI_PASSES 5
+#define GI_LEVELS 5  // as in gi_source
+
+struct gi_params {
+    float hsize[2], qsize[2];  // half and quarter resolution sizes
+    float p00, p11;            // projection scales in x and y
+    float alpha, beta;         // the depth buffer to view depth: beta / (d - alpha)
+    float frame;               // turns the slices each frame (under TAA; 0 without)
+    float thickness;           // a sample's depth taken to reach this share of its distance further
+    float level;               // gi_vol: the level it makes
+    float step;                // gi_filter: its taps' spacing in pixels
+    float strength;            // gi_filter's last pass: the light times this
+    float fade_mul, fade_add;  // fades out with view depth w: saturate(w * fade_mul + fade_add)
+    float use_mv;              // gi_history: 1 last frame's followed back; -1 a fresh start
+    float last, first;         // gi_filter: the last pass; the first
+    float glow;                // gi_vol0: what glows gives off its colour times this (BL_GI_GLOW)
+    float bounce;              // gi_vol0: last frame's light, given back off the surfaces this much (0 none)
+    float traced;              // gi_upscale: the traced light from what glows out of sight (rc_light) times this (0 none)
+};
+
+static NSString *const gi_source =
+    @"#include <metal_stdlib>\n"
+     "using namespace metal;\n"
+     "struct GP { float2 hsize, qsize; float p00, p11, alpha, beta, frame, thickness, level, step, strength,\n"
+     "            fade_mul, fade_add, use_mv, last, first, glow, bounce, traced; };\n"
+     "constant float3 Y = float3(0.2126, 0.7152, 0.0722);\n"
+     "constant int GI_SLICES = 2, GI_STEPS = 24, GI_LEVELS = 5;  // GI_STEPS: a side, out to the screen's edge\n"
+     "constant float GI_FRAMES = 24.0;\n"
+     "static float3 finite_or_0(float3 v) { return select(v, float3(0.0), !isfinite(v)); }\n"
+     // The world view in light units: linear, highlights expanded (white is 20 times a
+     // white wall's light), and back.
+     "static float3 gi_expand(float3 c) {\n"
+     "    float3 l = saturate(select(pow((max(c, 0.0) + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045));\n"
+     "    return l / (1.05 - l); }\n"
+     "static float3 gi_compress(float3 e) {\n"
+     "    float3 l = 1.05 * e / (1.0 + max(e, 0.0));\n"
+     "    return select(1.055 * pow(l, 1.0 / 2.4) - 0.055, l * 12.92, l <= 0.0031308); }\n"
+     // View-space positions from the half-resolution view depth (0 the sky: very far), the
+     // facing from the neighbours (the nearer side of an edge), towards the camera.
+     "static float3 vpos(constant GP &a, float2 c, float w) {\n"
+     "    float2 ndc = float2(c.x * 2.0 / a.hsize.x - 1.0, 1.0 - c.y * 2.0 / a.hsize.y);\n"
+     "    return float3(ndc.x * w / a.p00, ndc.y * w / a.p11, w); }\n"
+     "static float3 hat(constant GP &a, texture2d<float> zt, int2 p) {\n"
+     "    p = clamp(p, int2(0), int2(a.hsize) - 1);\n"
+     "    float w = zt.read(uint2(p)).x;\n"
+     "    return vpos(a, float2(p) + 0.5, w <= 0.0 ? 1e6 : w); }\n"
+     "static float3 hnormal(constant GP &a, texture2d<float> zt, int2 p, float3 P) {\n"
+     "    float3 l = hat(a, zt, p - int2(1, 0)), r = hat(a, zt, p + int2(1, 0));\n"
+     "    float3 u = hat(a, zt, p - int2(0, 1)), b = hat(a, zt, p + int2(0, 1));\n"
+     // (At the screen's edge one side is this pixel itself: the other.)
+     "    float3 dl = P - l, dr = r - P, du = P - u, db = b - P;\n"
+     "    float3 dx = (abs(dr.z) < abs(dl.z) && dot(dr, dr) > 0.0) || dot(dl, dl) == 0.0 ? dr : dl;\n"
+     "    float3 dy = (abs(db.z) < abs(du.z) && dot(db, db) > 0.0) || dot(du, du) == 0.0 ? db : du;\n"
+     "    float3 N = cross(dx, dy);\n"
+     "    N = dot(N, N) > 1e-20 ? normalize(N) : normalize(-P);\n"
+     "    return dot(N, P) > 0.0 ? -N : N; }\n"
+     "static float plane_w(float3 P, float3 N, float3 P0, float3 N0, float z0) {\n"
+     "    float pd = max(abs(dot(P - P0, N0)), abs(dot(P - P0, N))) / z0 * 16.0;\n"
+     "    return exp(-pd * pd); }\n"
+     "static float4 sh_basis(float3 n) { return float4(0.282095, 0.488603 * n); }\n"
+     // A texel's light towards direction d: the harmonics convolved with the clamped cosine,
+     // over a single surface's when it faces d (so a surface seen head-on gives its light).
+     "static float sh_towards(float4 sh, float3 d) { return max(0.886227 * sh.x + 1.023327 * dot(sh.yzw, d), 0.0) / 0.75; }\n"
+     // 1. Level 0: each 2x2 of half-resolution pixels (the picture between them), weighted
+     // by how near each lies to the plane of the nearest of them; geo: that one's facing and
+     // view depth (w 0: all sky).
+     "kernel void gi_vol0(texture2d<float> pic [[texture(0)]], texture2d<float> zt [[texture(1)]],\n"
+     "                    texture2d_array<float, access::read_write> sr [[texture(2)]],\n"
+     "                    texture2d_array<float, access::read_write> sg [[texture(3)]],\n"
+     "                    texture2d_array<float, access::read_write> sb [[texture(4)]],\n"
+     "                    texture2d<float, access::write> geo [[texture(5)]], texture2d<float> alb [[texture(6)]],\n"
+     "                    texture2d<float> last [[texture(7)]], texture2d<float> mv [[texture(8)]],\n"
+     "                    constant GP &a [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {\n"
+     "    if (g.x >= sr.get_width() || g.y >= sr.get_height()) return;\n"
+     "    constexpr sampler ls(filter::linear, address::clamp_to_edge);\n"
+     "    int2 hs = int2(a.hsize) - 1, b = int2(g) * 2, c = b;\n"
+     "    float zc = 1e30;\n"
+     "    for (int k = 0; k < 4; k++) {\n"
+     "        int2 q = min(b + int2(k & 1, k >> 1), hs);\n"
+     "        float z = zt.read(uint2(q)).x;\n"
+     "        if (z > 0.0 && z < zc) zc = z, c = q;\n"
+     "    }\n"
+     "    if (zc > 1e29) {\n"
+     "        sr.write(float4(0.0), g, 0), sg.write(float4(0.0), g, 0), sb.write(float4(0.0), g, 0), geo.write(float4(0.0), g);\n"
+     "        return;\n"
+     "    }\n"
+     "    float3 P0 = hat(a, zt, c), N0 = hnormal(a, zt, c, P0);\n"
+     "    float4 r = 0.0, gg = 0.0, bb = 0.0;\n"
+     "    float ws = 0.0;\n"
+     "    for (int k = 0; k < 4; k++) {\n"
+     "        int2 q = min(b + int2(k & 1, k >> 1), hs);\n"
+     "        if (zt.read(uint2(q)).x <= 0.0) continue;\n"
+     "        float3 P = hat(a, zt, q), N = hnormal(a, zt, q, P);\n"
+     "        float3 c = pic.sample(ls, (float2(q) + 0.5) / a.hsize).rgb, L = finite_or_0(gi_expand(c));\n"
+     // What glows (a sign, a lit window: bl_glow_tag's mark in the surfaces' colour) is a
+     // light, however dim the game drew it: its colour times a.glow.
+     "        uint2 f = uint2(min(q * 2, int2(alb.get_width(), alb.get_height()) - 1));\n"
+     "        float4 ab = alb.read(f);\n"
+     "        if (ab.a > 0.085 && ab.a < 0.165)\n"
+     "            L = max(L, a.glow * select(pow((max(c, 0.0) + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045));\n"
+     // A second bounce: the light last frame's gather brought here (followed back along the
+     // camera's motion; its strength taken off, so each bounce keeps at most a.bounce of what
+     // the surface's colour gives back and it stays bounded), off the surface's colour.
+     "        if (a.bounce > 0.0 && ab.a > 0.0) {\n"
+     "            float2 lq = (float2(q) + 0.5) / a.hsize + (a.use_mv > 0.0 ? mv.read(f).xy : float2(0.0));\n"
+     "            if (all(lq >= 0.0) && all(lq <= 1.0))\n"
+     "                L += finite_or_0(last.sample(ls, lq).rgb) * (a.bounce / max(a.strength, 1e-3))\n"
+     "                     * pow(saturate(ab.rgb), 2.2);\n"
+     "        }\n"
+     "        float w = plane_w(P, N, P0, N0, zc);\n"
+     "        float4 s = sh_basis(N) * w;\n"
+     "        r += s * L.r, gg += s * L.g, bb += s * L.b, ws += w;\n"
+     "    }\n"
+     "    ws = 1.0 / max(ws, 1e-6);\n"
+     "    sr.write(r * ws, g, 0), sg.write(gg * ws, g, 0), sb.write(bb * ws, g, 0);\n"
+     "    geo.write(float4(N0, zc), g); }\n"
+     // Level k: level k - 1's 3x3 taps 2^(k-1) texels apart, weighted by the plane through this one.
+     "kernel void gi_vol(texture2d_array<float, access::read_write> sr [[texture(2)]],\n"
+     "                   texture2d_array<float, access::read_write> sg [[texture(3)]],\n"
+     "                   texture2d_array<float, access::read_write> sb [[texture(4)]],\n"
+     "                   texture2d<float> geo [[texture(5)]], constant GP &a [[buffer(0)]],\n"
+     "                   uint2 g [[thread_position_in_grid]]) {\n"
+     "    int2 vs = int2(sr.get_width(), sr.get_height());\n"
+     "    if (int(g.x) >= vs.x || int(g.y) >= vs.y) return;\n"
+     "    uint k = uint(a.level);\n"
+     "    float4 g0 = geo.read(g);\n"
+     "    if (g0.w <= 0.0) { sr.write(float4(0.0), g, k), sg.write(float4(0.0), g, k), sb.write(float4(0.0), g, k); return; }\n"
+     "    float3 P0 = vpos(a, float2(g) * 2.0 + 1.0, g0.w);\n"
+     "    float4 r = 0.0, gg = 0.0, bb = 0.0;\n"
+     "    float ws = 0.0;\n"
+     "    int dil = 1 << (k - 1u);\n"
+     "    for (int j = -1; j <= 1; j++)\n"
+     "        for (int i = -1; i <= 1; i++) {\n"
+     "            int2 q = int2(g) + int2(i, j) * dil;\n"
+     "            if (any(q < 0) || any(q >= vs)) continue;\n"
+     "            float4 gq = geo.read(uint2(q));\n"
+     "            if (gq.w <= 0.0) continue;\n"
+     "            float w = plane_w(vpos(a, float2(q) * 2.0 + 1.0, gq.w), gq.xyz, P0, g0.xyz, g0.w);\n"
+     "            uint2 t = uint2(q);\n"
+     "            r += sr.read(t, k - 1u) * w, gg += sg.read(t, k - 1u) * w, bb += sb.read(t, k - 1u) * w, ws += w;\n"
+     "        }\n"
+     "    ws = 1.0 / max(ws, 1e-6);\n"
+     "    sr.write(r * ws, g, k), sg.write(gg * ws, g, k), sb.write(bb * ws, g, k); }\n"
+     // 2. The gather.
+     "static float ign(float2 p) { return fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715)))); }\n"
+     "static uint range32(uint b0, uint b1) { return b1 <= b0 ? 0u : (b1 - b0 >= 32u ? 0xFFFFFFFFu : ((1u << (b1 - b0)) - 1u) << b0); }\n"
+     "static uint2 range64(uint b0, uint b1) {\n"
+     "    return uint2(range32(min(b0, 32u), min(b1, 32u)), range32(max(b0, 32u) - 32u, max(b1, 32u) - 32u)); }\n"
+     // The view depth at half-resolution pixel q from copy m (0 the full one); c: the centre
+     // of the pixel read, in half-resolution pixels.
+     "static float zmip(texture2d<float> z0, texture2d<float> z1, texture2d<float> z2, texture2d<float> z3,\n"
+     "                  texture2d<float> z4, int m, int2 q, thread float2 &c) {\n"
+     "    uint2 r = uint2(q >> m);\n"
+     "    c = (float2(r) + 0.5) * float(1 << m);\n"
+     "    float w = m == 0 ? z0.read(r).x : m == 1 ? z1.read(r).x : m == 2 ? z2.read(r).x : m == 3 ? z3.read(r).x : z4.read(r).x;\n"
+     "    return w <= 0.0 ? 1e6 : w; }\n"
+     "kernel void gi_trace(texture2d<float> zt [[texture(0)]], texture2d<float> z1 [[texture(1)]],\n"
+     "                     texture2d<float> z2 [[texture(2)]], texture2d<float> z3 [[texture(3)]],\n"
+     "                     texture2d<float> z4 [[texture(4)]], texture2d_array<float> sr [[texture(5)]],\n"
+     "                     texture2d_array<float> sg [[texture(6)]], texture2d_array<float> sb [[texture(7)]],\n"
+     "                     texture2d<float, access::write> o [[texture(8)]],\n"
+     "                     texture2d<float, access::write> gn [[texture(9)]], constant GP &a [[buffer(0)]],\n"
+     "                     uint2 g [[thread_position_in_grid]]) {\n"
+     "    if (g.x >= uint(a.hsize.x) || g.y >= uint(a.hsize.y)) return;\n"
+     "    int2 p = int2(g), hs = int2(a.hsize) - 1;\n"
+     "    float z = zt.read(g).x;\n"
+     "    float fade = saturate(z * a.fade_mul + a.fade_add);\n"
+     "    if (z <= 0.0 || fade <= 0.0) { o.write(float4(0.0), g), gn.write(float4(0.0, 0.0, 0.0, -1.0), g); return; }\n"
+     "    float3 P = hat(a, zt, p), N = hnormal(a, zt, p, P), V = normalize(-P);\n"
+     "    gn.write(float4(N, z), g);\n"
+     "    float n0 = fract(ign(float2(p)) + a.frame * 0.618034);\n"
+     "    float n1 = fract(ign(float2(p.yx) + 17.0) + a.frame * 0.754878);\n"
+     "    float n2 = fract(ign(float2(p) + 41.0) + a.frame * 0.569840);\n"
+     "    float lmax = max(a.hsize.x, a.hsize.y);\n"
+     "    constexpr sampler vs(filter::linear, address::clamp_to_edge);\n"
+     "    float3 lit = 0.0;\n"
+     "    float wsum = 0.0;\n"
+     "    for (int s = 0; s < GI_SLICES; s++) {\n"
+     "        float phi = (float(s) + n0) * (M_PI_F / float(GI_SLICES));\n"
+     "        float2 omega = float2(cos(phi), -sin(phi));\n"
+     "        float3 sdir = float3(cos(phi), sin(phi), 0.0);\n"
+     "        float3 ortho = sdir - dot(sdir, V) * V;\n"
+     "        float3 axis = normalize(cross(sdir, V));\n"
+     "        float3 pn = N - axis * dot(N, axis);\n"
+     "        float plen = length(pn);\n"
+     "        float cosn = saturate(dot(pn, V) / max(plen, 1e-4));\n"
+     // The normal's angle n in the slice as its sine and cosine: a step's horizon angle h
+     // (sd times the angle from V, less n) goes into the sectors by sin(h), which comes
+     // straight from the cosine x of the angle from V: sd sqrt(1 - x^2) cos n - x sin n,
+     // held at sd past the slice's edge (h beyond +-90 degrees).
+     "        float cn = cosn, sn = sign(dot(ortho, pn)) * sqrt(max(1.0 - cosn * cosn, 0.0));\n"
+     "        uint2 seen = 0u;\n"
+     "        float3 got = 0.0;\n"
+     "        for (int side = 0; side < 2; side++) {\n"
+     "            float sd = side ? -1.0 : 1.0;\n"
+     "            float2 o2 = sd * omega, c0 = float2(p) + 0.5;\n"
+     "            float2 tx = select(float2(1e30), select((a.hsize - c0) / o2, -c0 / o2, o2 < 0.0), abs(o2) > 1e-5);\n"
+     "            float edge = min(tx.x, tx.y), hprev = -1.0;\n"
+     "            float3 cprev = 0.0, Pprev = 0.0;\n"
+     "            for (int k = 0; k < GI_STEPS; k++) {\n"
+     "                if (all(seen == 0xFFFFFFFFu)) break;\n"  // the whole slice covered
+     "                float t = (float(k) + n1) / float(GI_STEPS);\n"
+     "                float len = 1.0 + float(k) * 0.5 + (exp2(5.0 * t) - 1.0) / 31.0 * lmax;\n"
+     "                if (len >= edge) break;\n"
+     "                int2 q = clamp(int2(c0 + o2 * len), int2(0), hs);\n"
+     "                int m = clamp(int(log2(len) - 3.0), 0, 4);\n"
+     "                float2 c;\n"
+     "                float w = zmip(zt, z1, z2, z3, z4, m, q, c);\n"
+     "                float3 Lp = vpos(a, c, w), d = Lp - P;\n"
+     "                float l2 = dot(d, d);\n"
+     "                if (l2 < 1e-6) continue;\n"
+     "                float3 L = d * rsqrt(l2), Lb = normalize(d + Lp * a.thickness);\n"
+     "                float2 x = clamp(float2(dot(L, V), dot(Lb, V)), -1.0, 1.0);\n"
+     "                float2 h = select(sd * sqrt(1.0 - x * x) * cn - x * sn, float2(sd), x < -sd * sn);\n"
+     "                h = saturate(0.5 + 0.5 * h + (n2 - 0.5) / 64.0);\n"
+     // The sectors this step covers: from its front to its back; and where the step before
+     // lay on the same surface (near it in space for their depth), the surface between the
+     // two as well, the half next to each taken by it, so a sign or a lit window counts for
+     // all it covers, not only where a step happens to land.
+     "                bool joined = hprev >= 0.0 && distance(Lp, Pprev) < 0.3 * Lp.z;\n"
+     "                float mid = joined ? 0.5 * (hprev + h.x) : h.x;\n"
+     "                uint2 own = (range64(uint(round(min(h.x, h.y) * 64.0)), uint(round(max(h.x, h.y) * 64.0)))\n"
+     "                             | range64(uint(round(min(mid, h.x) * 64.0)), uint(round(max(mid, h.x) * 64.0)))) & ~seen;\n"
+     "                seen |= own;\n"
+     "                uint2 back = joined ? range64(uint(round(min(mid, hprev) * 64.0)), uint(round(max(mid, hprev) * 64.0))) & ~seen\n"
+     "                                    : uint2(0u);\n"
+     "                seen |= back;\n"
+     "                float3 col = cprev;\n"
+     "                if (any(own != 0u)) {\n"
+     "                    col = 0.0;\n"
+     "                    if (dot(d, N) > 0.0) {\n"
+     // The level nearest the step's size (log2 of its length less 2): the steps' lengths
+     // turn each frame, so over frames the levels between are met as well.
+     "                        uint lev = uint(clamp(log2(len) - 1.5, 0.0, float(GI_LEVELS - 1)));\n"
+     "                        float2 uv = c / a.hsize;\n"
+     "                        col = float3(sh_towards(sr.sample(vs, uv, lev), -L), sh_towards(sg.sample(vs, uv, lev), -L),\n"
+     "                                     sh_towards(sb.sample(vs, uv, lev), -L));\n"
+     "                    }\n"
+     "                }\n"
+     "                uint2 po = popcount(own), pb = popcount(back);\n"
+     "                got += col * (float(po.x + po.y) / 64.0) + cprev * (float(pb.x + pb.y) / 64.0);\n"
+     "                hprev = h.x, cprev = col, Pprev = Lp;\n"
+     "            }\n"
+     "        }\n"
+     "        lit += plen * got, wsum += plen;\n"
+     "    }\n"
+     "    o.write(float4(finite_or_0(lit / max(wsum, 1e-4)), 1.0), g); }\n"
+     // 3. The history.
+     "kernel void gi_history(texture2d<float> cur [[texture(0)]], texture2d<float> hist [[texture(1)]],\n"
+     "                       texture2d<float> mv [[texture(2)]], texture2d<float> zt [[texture(3)]],\n"
+     "                       texture2d<float> zp [[texture(4)]], texture2d<float> mprev [[texture(5)]],\n"
+     "                       texture2d<float, access::write> o [[texture(6)]],\n"
+     "                       texture2d<float, access::write> om [[texture(7)]], constant GP &a [[buffer(0)]],\n"
+     "                       uint2 g [[thread_position_in_grid]]) {\n"
+     "    if (g.x >= uint(a.hsize.x) || g.y >= uint(a.hsize.y)) return;\n"
+     "    int2 p = int2(g), hs = int2(a.hsize) - 1;\n"
+     "    float3 c = finite_or_0(cur.read(g).rgb);\n"
+     "    float l = dot(c, Y);\n"
+     "    float4 res = float4(c, 1.0);\n"
+     "    float2 rm = float2(l, l * l);\n"
+     "    float3 s1 = 0.0, s2 = 0.0;\n"
+     "    for (int j = -1; j <= 1; j++)\n"
+     "        for (int i = -1; i <= 1; i++) {\n"
+     "            float3 v = finite_or_0(cur.read(uint2(clamp(p + int2(i, j), int2(0), hs))).rgb);\n"
+     "            s1 += v, s2 += v * v;\n"
+     "        }\n"
+     "    float3 mu = s1 / 9.0, sdv = sqrt(max(s2 / 9.0 - mu * mu, 0.0)) * 2.0 + 0.01;\n"
+     "    float z = zt.read(g).x;\n"
+     "    float2 m = mv.read(uint2(min(p * 2, int2(mv.get_width(), mv.get_height()) - 1))).xy;\n"
+     "    float2 q = ((float2(p) + 0.5) / a.hsize + m) * a.hsize;\n"
+     "    bool ok = a.use_mv > 0.0 && z > 0.0 && all(q >= 0.0) && all(q < a.hsize);\n"
+     "    if (ok) {\n"
+     "        float zh = zp.read(uint2(clamp(int2(q), int2(0), hs))).x;\n"
+     "        ok = zh > 0.0 && abs(zh - z) <= max(0.1 * z, 8.0);\n"
+     "    }\n"
+     "    if (ok) {\n"
+     "        constexpr sampler ls(filter::linear, address::clamp_to_edge);\n"
+     "        float4 h = hist.sample(ls, q / a.hsize);\n"
+     "        float2 hm = mprev.sample(ls, q / a.hsize).xy;\n"
+     "        if (all(isfinite(h)) && all(isfinite(hm))) {\n"
+     "            float3 hc = clamp(h.rgb, mu - sdv, mu + sdv);\n"
+     "            float n = min(max(h.a, 1.0) + 1.0, GI_FRAMES);\n"
+     "            if (length(h.rgb - hc) > 0.05 + 0.5 * dot(hc, Y)) n = min(n, 4.0);\n"
+     "            res = float4(mix(hc, c, 1.0 / n), n), rm = mix(hm, rm, 1.0 / n);\n"
+     "        }\n"
+     "    }\n"
+     "    o.write(res, g), om.write(float4(rm, 0.0, 0.0), g); }\n"
+     // 4. The filter. src: the light and (first pass) its frames or (later) its variance;
+     // gn: facing and depth (w -1 none); mom: the history's brightness moments.
+     "kernel void gi_filter(texture2d<float> src [[texture(0)]], texture2d<float> gn [[texture(1)]],\n"
+     "                      texture2d<float> mom [[texture(2)]], texture2d<float, access::write> o [[texture(3)]],\n"
+     "                      constant GP &a [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {\n"
+     "    if (g.x >= uint(a.hsize.x) || g.y >= uint(a.hsize.y)) return;\n"
+     "    int2 p = int2(g), hs = int2(a.hsize) - 1;\n"
+     "    float4 g0 = gn.read(g);\n"
+     "    if (g0.w <= 0.0) { o.write(float4(0.0), g); return; }\n"
+     "    float4 c = src.read(g);\n"
+     "    float var;\n"
+     "    if (a.first > 0.5) {\n"
+     // The variance: the history's over its frames, or with few frames behind it the 3x3's.
+     "        float2 m = a.use_mv != 0.0 ? mom.read(g).xy : float2(0.0);\n"
+     "        var = max(m.y - m.x * m.x, 0.0);\n"
+     "        if (c.a < 4.0) {\n"
+     "            float s1 = 0.0, s2 = 0.0;\n"
+     "            for (int j = -1; j <= 1; j++)\n"
+     "                for (int i = -1; i <= 1; i++) {\n"
+     "                    float v = dot(src.read(uint2(clamp(p + int2(i, j), int2(0), hs))).rgb, Y);\n"
+     "                    s1 += v, s2 += v * v;\n"
+     "                }\n"
+     "            var = max(var, max(s2 / 9.0 - s1 * s1 / 81.0, 0.0) * 4.0 / max(c.a, 1.0));\n"
+     "        }\n"
+     "    } else var = c.a;\n"
+     "    float3 P0 = vpos(a, float2(p) + 0.5, g0.w), N0 = g0.xyz;\n"
+     "    float l0 = dot(c.rgb, Y), sl = 4.0 * sqrt(var) + 1e-3;\n"
+     "    float3 sum = c.rgb * 0.25, lo = float3(1e30), hi = float3(-1e30);\n"
+     "    float ws = 0.25, vs = var * 0.0625;\n"
+     "    int st = int(a.step);\n"
+     "    for (int j = -1; j <= 1; j++)\n"
+     "        for (int i = -1; i <= 1; i++) {\n"
+     "            if (i == 0 && j == 0) continue;\n"
+     "            int2 q = p + int2(i, j) * st;\n"
+     "            if (any(q < 0) || any(q > hs)) continue;\n"
+     "            float4 gq = gn.read(uint2(q));\n"
+     "            if (gq.w <= 0.0) continue;\n"
+     "            float4 v = src.read(uint2(q));\n"
+     "            float3 d = vpos(a, float2(q) + 0.5, gq.w) - P0;\n"
+     "            float dist = mix(abs(dot(d, N0)), length(d), 0.25) / P0.z * 64.0;\n"
+     "            float k = (i == 0 || j == 0) ? 0.125 : 0.0625;\n"
+     "            float w = k * exp(-dist * dist) * exp((dot(gq.xyz, N0) - 1.0) * 32.0)\n"
+     "                      * exp(-abs(dot(v.rgb, Y) - l0) / sl);\n"
+     "            float vq = a.first > 0.5 ? var : v.a;\n"
+     "            lo = min(lo, v.rgb), hi = max(hi, v.rgb);\n"
+     "            sum += v.rgb * w, ws += w, vs += vq * w * w;\n"
+     "        }\n"
+     "    if (a.first > 0.5 && hi.x > -1e29) sum += (clamp(c.rgb, lo, hi) - c.rgb) * 0.25;\n"
+     "    float3 r = sum / ws;\n"
+     "    float rv = vs / (ws * ws);\n"
+     "    if (a.last > 0.5) {\n"
+     "        float fade = saturate(g0.w * a.fade_mul + a.fade_add);\n"
+     "        o.write(float4(r * a.strength * fade, fade), g);\n"
+     "    } else o.write(float4(r, rv), g); }\n"
+     // 5. To full resolution: the four half-resolution pixels around, each weighted by how
+     // close its depth is to this pixel's; where none is close, the closest. alpha: how much
+     // of the game's flat light it stands for (0 the sky or out of its reach).
+     "kernel void gi_upscale(texture2d<float> src [[texture(0)]], texture2d<float> zt [[texture(1)]],\n"
+     "                       depth2d<float> dt [[texture(2)]], texture2d<float, access::write> o [[texture(3)]],\n"
+     "                       texture2d<float> rcl [[texture(4)]], constant GP &a [[buffer(0)]],\n"
+     "                       uint2 g [[thread_position_in_grid]]) {\n"
+     "    if (g.x >= o.get_width() || g.y >= o.get_height()) return;\n"
+     "    float d = dt.read(g);\n"
+     "    if (d >= 0.99999 || d <= 0.0) { o.write(float4(0.0), g); return; }\n"
+     "    float w = a.beta / (d - a.alpha);\n"
+     "    float2 h = float2(g) * 0.5, t = fract(h);\n"
+     "    int2 b = int2(floor(h)), hs = int2(a.hsize) - 1;\n"
+     "    float4 sum = 0.0, nearest = 0.0;\n"
+     "    float ws = 0.0, best = 1e30;\n"
+     "    for (int j = 0; j < 2; j++)\n"
+     "        for (int i = 0; i < 2; i++) {\n"
+     "            uint2 q = uint2(clamp(b + int2(i, j), int2(0), hs));\n"
+     "            float zq = zt.read(q).x;\n"
+     "            float dz = abs((zq <= 0.0 ? 1e6 : zq) - w) / w;\n"
+     "            float4 v = src.read(q);\n"
+     "            if (a.traced > 0.0) v.rgb += finite_or_0(rcl.read(q).rgb) * a.traced;\n"
+     "            float bw = (i ? t.x : 1.0 - t.x) * (j ? t.y : 1.0 - t.y);\n"
+     "            float k = bw * exp(-dz * 40.0);\n"
+     "            sum += v * k, ws += k;\n"
+     "            if (dz < best) best = dz, nearest = v;\n"
+     "        }\n"
+     "    o.write(ws > 1e-4 ? sum / ws : nearest, g); }\n";
+
+static id<MTLLibrary> gi_library(void)
+{
+    static id<MTLLibrary> lib;
+    if (!lib) {
+        NSError *error = nil;
+        lib = [mtl newLibraryWithSource:gi_source options:nil error:&error];
+        if (!lib) bl_fatal("global illumination shader: %s", error.localizedDescription.UTF8String);
+    }
+    return lib;
+}
+
+// The passes' textures, kept between frames: 2D (half or full resolution) and the light's
+// three volumes (one per colour, GI_LEVELS layers).
+static id<MTLTexture> gi_texture(int i, MTLPixelFormat pf, NSUInteger w, NSUInteger h, NSUInteger depth)
+{
+    static id<MTLTexture> t[16];
+    if (!t[i] || t[i].width != w || t[i].height != h || t[i].pixelFormat != pf) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:w height:h mipmapped:NO];
+        if (depth) td.textureType = MTLTextureType2DArray, td.arrayLength = depth;
+        td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        td.storageMode = MTLStorageModePrivate;
+        t[i] = [mtl newTextureWithDescriptor:td];
+    }
+    return t[i];
+}
+
+// From post_run: the global illumination for this frame at full resolution (alpha: its
+// share of the flat light), from the picture `pic` (post_base), the surfaces' colour `alb`
+// (which marks what glows), the half-resolution view depth z and its smaller copies
+// (ao_depth_copies, made before) and the depth buffer.
+static id<MTLTexture> gi_run(id<MTLTexture> pic, id<MTLTexture> alb, id<MTLTexture> z, id<MTLTexture> depth)
+{
+    static id<MTLComputePipelineState> kv0, kv, kt, kh, kf, ku;
+    id<MTLLibrary> lib = gi_library();
+    kernel_of(lib, @"gi_vol0", &kv0), kernel_of(lib, @"gi_vol", &kv), kernel_of(lib, @"gi_trace", &kt);
+    kernel_of(lib, @"gi_history", &kh), kernel_of(lib, @"gi_filter", &kf), kernel_of(lib, @"gi_upscale", &ku);
+    NSUInteger hw = z.width, hh = z.height, qw = (hw + 1) / 2, qh = (hh + 1) / 2;
+    // Fades out from 4000 to 16000 units (about 100 to 400 m).
+    float from = 4000, to = 16000;
+    struct gi_params a = {{(float)hw, (float)hh}, {(float)qw, (float)qh}, view_proj.p00, view_proj.p11,
+                          view_proj.alpha, view_proj.beta, taa_pending ? (float)(frames % 1024) : 0, 0.0625f, 0, 0,
+                          env_gi_strength, -1 / (to - from), from / (to - from) + 1, 0, 0, 0, env_gi_glow, 0};
+    // Last frame's light (the filter's last pass writes texture 11) for the second bounce.
+    static unsigned long gi_last_frame = ~0ul;
+    int bounced = gi_last_frame == frames - 1 && !taa_reset;
+    id<MTLTexture> last_light = gi_texture(11, MTLPixelFormatRGBA16Float, hw, hh, 0);
+    a.bounce = bounced ? 0.8f : 0, a.use_mv = taa_pending && taa_mv ? 1 : 0;
+    gi_last_frame = frames;
+    id<MTLTexture> sr = gi_texture(0, MTLPixelFormatRGBA16Float, qw, qh, GI_LEVELS);
+    id<MTLTexture> sg = gi_texture(1, MTLPixelFormatRGBA16Float, qw, qh, GI_LEVELS);
+    id<MTLTexture> sb = gi_texture(2, MTLPixelFormatRGBA16Float, qw, qh, GI_LEVELS);
+    id<MTLTexture> geo = gi_texture(3, MTLPixelFormatRGBA32Float, qw, qh, 0);
+    id<MTLTexture> raw = gi_texture(4, MTLPixelFormatRGBA16Float, hw, hh, 0);
+    id<MTLTexture> gn = gi_texture(5, MTLPixelFormatRGBA16Float, hw, hh, 0);
+    MTLSize tg = MTLSizeMake(8, 8, 1);
+    MTLSize gq = MTLSizeMake((qw + 7) / 8, (qh + 7) / 8, 1), gh = MTLSizeMake((hw + 7) / 8, (hh + 7) / 8, 1);
+    BLCompute *e = stat_compute("gi_light");
+    // 1. The light.
+    [e setComputePipelineState:kv0];
+    [e setTexture:pic atIndex:0];
+    [e setTexture:z atIndex:1];
+    [e setTexture:sr atIndex:2];
+    [e setTexture:sg atIndex:3];
+    [e setTexture:sb atIndex:4];
+    [e setTexture:geo atIndex:5];
+    [e setTexture:alb atIndex:6];
+    [e setTexture:last_light atIndex:7];
+    [e setTexture:a.use_mv > 0 ? taa_mv : last_light atIndex:8];
+    [e setBytes:&a length:sizeof a atIndex:0];
+    [e dispatchThreadgroups:gq threadsPerThreadgroup:tg];
+    a.bounce = 0, a.use_mv = 0;
+    [e setComputePipelineState:kv];
+    for (int l = 1; l < GI_LEVELS; l++) {
+        a.level = (float)l;
+        [e setBytes:&a length:sizeof a atIndex:0];
+        [e dispatchThreadgroups:gq threadsPerThreadgroup:tg];
+    }
+    // 2. The gather.
+    [e endEncoding];
+    e = stat_compute("gi_gather");
+    [e setComputePipelineState:kt];
+    [e setTexture:z atIndex:0];
+    for (int i = 0; i < 4; i++) [e setTexture:ao_mips[i] atIndex:(NSUInteger)i + 1];
+    [e setTexture:sr atIndex:5];
+    [e setTexture:sg atIndex:6];
+    [e setTexture:sb atIndex:7];
+    [e setTexture:raw atIndex:8];
+    [e setTexture:gn atIndex:9];
+    [e setBytes:&a length:sizeof a atIndex:0];
+    [e dispatchThreadgroups:gh threadsPerThreadgroup:tg];
+    // 3. The history, under TAA.
+    [e endEncoding];
+    e = stat_compute("gi_filter");
+    id<MTLTexture> out = raw, moments = nil;
+    if (taa_pending) {
+        static unsigned long last;
+        static int which;
+        id<MTLTexture> prev = gi_texture(6 + which, MTLPixelFormatRGBA16Float, hw, hh, 0);
+        id<MTLTexture> next = gi_texture(7 - which, MTLPixelFormatRGBA16Float, hw, hh, 0);
+        id<MTLTexture> mprev = gi_texture(8 + which, MTLPixelFormatRG32Float, hw, hh, 0);
+        id<MTLTexture> mnext = gi_texture(9 - which, MTLPixelFormatRG32Float, hw, hh, 0);
+        id<MTLTexture> zprev = gi_texture(10, MTLPixelFormatR32Float, hw, hh, 0);
+        int again = last == frames - 1 && !taa_reset;
+        a.use_mv = again ? 1 : -1;
+        [e setComputePipelineState:kh];
+        [e setTexture:raw atIndex:0];
+        [e setTexture:again ? prev : raw atIndex:1];
+        [e setTexture:taa_mv atIndex:2];
+        [e setTexture:z atIndex:3];
+        [e setTexture:again ? zprev : z atIndex:4];
+        [e setTexture:again ? mprev : raw atIndex:5];
+        [e setTexture:next atIndex:6];
+        [e setTexture:mnext atIndex:7];
+        [e setBytes:&a length:sizeof a atIndex:0];
+        [e dispatchThreadgroups:gh threadsPerThreadgroup:tg];
+        [e endEncoding];
+        BLCompute *blit = stat_compute("gi_depth");
+        [blit copyFromTexture:z toTexture:zprev];
+        [blit endEncoding];
+        e = stat_compute("gi_filter");
+        out = next, moments = mnext, which ^= 1, last = frames;
+    }
+    // 4. The filter.
+    [e setComputePipelineState:kf];
+    for (int i = 0; i < GI_PASSES; i++) {
+        id<MTLTexture> dst = gi_texture(11 + (i & 1), MTLPixelFormatRGBA16Float, hw, hh, 0);
+        a.step = (float)(1 << i), a.first = i == 0, a.last = i == GI_PASSES - 1;
+        [e setTexture:out atIndex:0];
+        [e setTexture:gn atIndex:1];
+        [e setTexture:moments ? moments : gn atIndex:2];
+        [e setTexture:dst atIndex:3];
+        [e setBytes:&a length:sizeof a atIndex:0];
+        [e dispatchThreadgroups:gh threadsPerThreadgroup:tg];
+        out = dst;
+    }
+    // 5. To full resolution.
+    id<MTLTexture> full = gi_texture(13, MTLPixelFormatRGBA16Float, depth.width, depth.height, 0);
+    [e setComputePipelineState:ku];
+    [e setTexture:out atIndex:0];
+    [e setTexture:z atIndex:1];
+    [e setTexture:depth atIndex:2];
+    [e setTexture:full atIndex:3];
+    // the traced light from what glows out of sight, where rc_run made it this frame
+    int traced = rc_light_frame == frames && rc_light.width == hw && rc_light.height == hh;
+    [e setTexture:traced ? rc_light : full atIndex:4];
+    a.traced = traced ? 1.0f : 0;
+    [e setBytes:&a length:sizeof a atIndex:0];
+    [e dispatchThreadgroups:MTLSizeMake((full.width + 7) / 8, (full.height + 7) / 8, 1) threadsPerThreadgroup:tg];
+    [e endEncoding];
+    static int told;
+    if (!told) told = 1, fprintf(stderr, "[gi] screen-space global illumination: %lux%lu\n", (unsigned long)hw, (unsigned long)hh);
+    return full;
+}
+
+// --- radiance cascades ---------------------------------------------------------------------
+//
+// Global Illumination's light from what glows out of its sight (with BL_GI, where the map has
+// its surfaces for rays: lm_bake.h, bl_trace): the light the map's glowing surfaces give off
+// (signs, lit windows), which neither the game's lightmaps nor the bake have, traced each
+// frame through the map, with the shadows of whatever stands between. The screen-space
+// gather (gi_run) sees only what the screen shows, so the sign's light on the street went
+// out as the sign left the screen; here a ray that meets a glowing surface the screen shows
+// (nothing much nearer in front of it there) brings back nothing, the gather having it, and
+// one that meets a glowing surface off the screen or hidden behind something brings back
+// its light, added to the gather's (gi_upscale) to light the surfaces in their colour as it
+// does. By radiance cascades (Sannikov 2023, "Radiance Cascades: A Novel Approach to
+// Calculating Global Illumination"; in 3D with screen-space probes and world-space rays as
+// in its 3D follow-ups): probes stand on the screen's surfaces, cascade 0's every RC_S0
+// pixels with BL_RC_N0 x BL_RC_N0 directions (equal-area octahedral) reaching BL_RC_T0
+// units; each next cascade has its probes twice as far apart, twice the directions to a
+// side and rays that start where the last one's ended and reach 4 times further. A ray that
+// meets a glowing face brings back its colour (times RC_GLOW), one that meets anything else
+// nothing, one that meets nothing passes on what the cascade above saw that way (rc_merge,
+// from the top down, each probe from the four of the cascade above round it that lie on its
+// surface). Every ray is the same each frame, so nothing speckles or has to settle. Each
+// pixel at half resolution then takes cascade 0's light from its four probes over its own
+// facing (bumps included), and gi_upscale brings it to full resolution with the gather's.
+// Probes RC_S0 pixels apart and BL_RC_CASCADES cascades (out to 768 units: a sign's light
+// further off is too faint to see). BL_GI=show shows it with the gather's.
+
+#define RC_S0 16  // cascade 0's probes this many pixels apart
+#define RC_GLOW 6.0f  // a glowing texture's light times this: as bright as the gather's from it (BL_GI_GLOW), at the Foxy Boxes sign
+
+struct rc_params {
+    float rows[3][4], cam[4];
+    float sx, sy, p00, p11, alpha, beta;
+    uint32_t s, gw, gh, n, s1, gw1, gh1, n1;
+    float t0, t1, glow, bias;
+    uint32_t glows;
+    uint32_t down, pad[2];  // rc_apply: its pixels this many of the screen's apart
+};
+
+static NSString *const rc_source =
+    @"#include <metal_stdlib>\n"
+     "#include <metal_raytracing>\n"
+     "using namespace metal;\n"
+     "using namespace raytracing;\n"
+     "struct RCP { float4 rows[3], cam; float sx, sy, p00, p11, alpha, beta;\n"
+     "             uint s, gw, gh, n, s1, gw1, gh1, n1; float t0, t1, glow, bias; uint glows, down, pad1, pad2; };\n"
+     "struct TD { float2 l0, l1, l2, pad; float4 n; };\n"
+     "struct GP { float2 uv[3]; uint tex, kind; float scale, pad; };\n"
+     // A glowing texture's light where it is met (the ray's width wide: lod).
+     "static float3 glow_of(constant RCP &a, texture2d_array<float> gt, uint tex, uint kind, float2 uv, float lod) {\n"
+     "    if (tex >= gt.get_array_size()) return 0.0;\n"
+     "    constexpr sampler ls(filter::linear, mip_filter::linear, address::repeat);\n"
+     "    float4 x = gt.sample(ls, uv, tex, level(lod));\n"
+     "    return pow(x.rgb, 2.2) * (kind == 2u ? x.a : 1.0) * a.glow; }\n"
+     // Equal-area octahedral directions (Clarberg 2008): every texel the same solid angle.
+     "static float3 oct_dir(float2 uv) {\n"
+     "    float2 p = uv * 2.0 - 1.0, q = abs(p);\n"
+     "    float d = 1.0 - (q.x + q.y), r = 1.0 - abs(d);\n"
+     "    float phi = r == 0.0 ? 0.0 : ((q.y - q.x) / r + 1.0) * 0.78539816;\n"
+     "    float z = (d < 0.0 ? -1.0 : 1.0) * (1.0 - r * r), s = r * sqrt(max(2.0 - r * r, 0.0));\n"
+     "    return float3((p.x < 0.0 ? -1.0 : 1.0) * cos(phi) * s, (p.y < 0.0 ? -1.0 : 1.0) * sin(phi) * s, z); }\n"
+     "static float3 to_world(constant RCP &a, float3 v) { return v.x * a.rows[0].xyz + v.y * a.rows[1].xyz + v.z * a.rows[2].xyz; }\n"
+     // The world position of pixel px (false: nothing drawn there), and its view depth.
+     "static bool world_at(constant RCP &a, depth2d<float> dt, float2 px, thread float3 &P, thread float &z) {\n"
+     "    float d = dt.read(uint2(min(px, float2(a.sx, a.sy) - 0.5)));\n"
+     "    if (d >= 0.99999 || d <= 0.0) return false;\n"
+     "    z = a.beta / (d - a.alpha);\n"
+     "    float x = (px.x * 2.0 / a.sx - 1.0) * z / a.p00, y = (1.0 - px.y * 2.0 / a.sy) * z / a.p11;\n"
+     "    P = a.cam.xyz + to_world(a, float3(x, y, z));\n"
+     "    return z > 0.0; }\n"
+     "static float2 probe_px(uint2 q, uint s) { return (float2(q) + 0.5) * float(s); }\n"
+     // Whether world position H is on what the screen shows where it falls: nothing much nearer
+     // stands in front of it there (the same thing seen from its other side counts).
+     "static bool on_screen(constant RCP &a, depth2d<float> dt, float3 H) {\n"
+     "    float3 d = H - a.cam.xyz, v = float3(dot(a.rows[0].xyz, d), dot(a.rows[1].xyz, d), dot(a.rows[2].xyz, d));\n"
+     "    if (v.z <= 1.0) return false;\n"
+     "    float2 px = float2((v.x * a.p00 / v.z + 1.0) * 0.5 * a.sx, (1.0 - v.y * a.p11 / v.z) * 0.5 * a.sy);\n"
+     "    if (any(px < 0.0) || px.x >= a.sx || px.y >= a.sy) return false;\n"
+     "    float d0 = dt.read(uint2(px));\n"
+     "    return d0 < 0.99999 && d0 > 0.0 && a.beta / (d0 - a.alpha) > v.z * 0.94 - 24.0; }\n"
+     // The facing at pixel px (world position P): the drawn surface's (surface_texture, bumps
+     // included) where it has one, else that of the map's face there (a short ray back from
+     // the camera's side), else towards the camera. geo: the face's, or the same.
+     "static float3 facing_at(primitive_acceleration_structure acc, device const TD *tris, constant RCP &a,\n"
+     "                        texture2d<float> sf, float2 px, float3 P, float z, thread float3 &geo) {\n"
+     "    float3 V = normalize(a.cam.xyz - P);\n"
+     "    intersector<triangle_data> it;\n"
+     "    it.assume_geometry_type(geometry_type::triangle);\n"
+     "    float m = 2.0 + 0.004 * z;\n"
+     "    auto h = it.intersect(ray(P + V * m, -V, 0.0, 2.0 * m), acc);\n"
+     "    geo = V;\n"
+     "    if (h.type != intersection_type::none) { geo = tris[h.primitive_id].n.xyz; if (dot(geo, V) < 0.0) geo = -geo; }\n"
+     "    float3 s = sf.read(uint2(min(px, float2(a.sx, a.sy) - 0.5))).xyz;\n"
+     "    return length(s) > 0.5 ? normalize(to_world(a, s)) : geo; }\n"
+     // Each probe of the cascade: its facing (w 1: a probe there).
+     "kernel void rc_probe(depth2d<float> dt [[texture(0)]], texture2d<float> sf [[texture(1)]],\n"
+     "                     texture2d<float, access::write> pn [[texture(2)]], primitive_acceleration_structure acc [[buffer(0)]],\n"
+     "                     device const TD *tris [[buffer(3)]], constant RCP &a [[buffer(6)]], uint2 q [[thread_position_in_grid]]) {\n"
+     "    if (q.x >= a.gw || q.y >= a.gh) return;\n"
+     "    float2 px = probe_px(q, a.s);\n"
+     "    float3 P, geo;\n"
+     "    float z;\n"
+     "    if (!world_at(a, dt, px, P, z)) { pn.write(0.0, q); return; }\n"
+     "    facing_at(acc, tris, a, sf, px, P, z, geo);\n"
+     "    pn.write(float4(geo, 1.0), q); }\n"
+     // One ray per probe and direction of the cascade: what it meets between t0 and t1
+     // (rgb), and 1 in w where it meets nothing.
+     "kernel void rc_trace(depth2d<float> dt [[texture(0)]], texture2d<float> pn [[texture(2)]],\n"
+     "                     texture2d<float, access::write> out [[texture(4)]], texture2d_array<float> gt [[texture(8)]],\n"
+     "                     primitive_acceleration_structure acc [[buffer(0)]], primitive_acceleration_structure gacc [[buffer(5)]],\n"
+     "                     constant RCP &a [[buffer(6)]], device const GP *gtris [[buffer(7)]], uint2 t [[thread_position_in_grid]]) {\n"
+     "    uint2 q = t / a.n, dq = t % a.n;\n"
+     "    if (q.x >= a.gw || q.y >= a.gh) return;\n"
+     "    float4 n4 = pn.read(q);\n"
+     "    float3 P;\n"
+     "    float z;\n"
+     "    if (n4.w < 0.5 || !world_at(a, dt, probe_px(q, a.s), P, z)) { out.write(0.0, t); return; }\n"
+     "    float3 d = oct_dir((float2(dq) + 0.5) / float(a.n));\n"
+     "    if (dot(d, n4.xyz) < -0.2) { out.write(0.0, t); return; }\n"  // into the surface
+     "    intersector<triangle_data> it;\n"
+     "    it.assume_geometry_type(geometry_type::triangle);\n"
+     "    float3 o = P + n4.xyz * (a.bias + 0.002 * z);\n"
+     "    auto h = it.intersect(ray(o, d, a.t0, a.t1), acc);\n"
+     // What glows (inside a prop's collision shape, perhaps, or behind a window that lets
+     // light through, so a little beyond what the ray meets counts): its texture there,
+     // blurred to the ray's width.
+     "    if (a.glows) {\n"
+     "        auto hg = it.intersect(ray(o, d, a.t0, h.type == intersection_type::none ? a.t1 : h.distance + 4.0), gacc);\n"
+     "        if (hg.type != intersection_type::none) {\n"
+     "            if (on_screen(a, dt, o + d * hg.distance)) { out.write(0.0, t); return; }\n"
+     "            GP g = gtris[hg.primitive_id];\n"
+     "            float2 b = hg.triangle_barycentric_coord;\n"
+     "            float2 uv = g.uv[0] * (1.0 - b.x - b.y) + g.uv[1] * b.x + g.uv[2] * b.y;\n"
+     "            float lod = log2(max(hg.distance * 3.545 / float(a.n) * g.scale, 1.0));\n"
+     "            out.write(float4(glow_of(a, gt, g.tex, g.kind, uv, lod), 0.0), t);\n"
+     "            return;\n"
+     "        }\n"
+     "    }\n"
+     "    out.write(h.type == intersection_type::none ? float4(0.0, 0.0, 0.0, 1.0) : float4(0.0), t); }\n"
+     // From the top down: what each ray met nothing along takes what the cascade above saw
+     // that way, from its four probes round this one that lie on its surface.
+     "kernel void rc_merge(depth2d<float> dt [[texture(0)]], texture2d<float> pn [[texture(2)]],\n"
+     "                     texture2d<float> pn1 [[texture(3)]], texture2d<float, access::read_write> cur [[texture(4)]],\n"
+     "                     texture2d<float> up [[texture(5)]], constant RCP &a [[buffer(6)]], uint2 t [[thread_position_in_grid]]) {\n"
+     "    uint2 q = t / a.n, dq = t % a.n;\n"
+     "    if (q.x >= a.gw || q.y >= a.gh) return;\n"
+     "    float4 v = cur.read(t);\n"
+     "    if (v.w <= 0.0) return;\n"
+     "    float4 n4 = pn.read(q);\n"
+     "    float3 P;\n"
+     "    float z;\n"
+     "    if (!world_at(a, dt, probe_px(q, a.s), P, z)) return;\n"
+     "    float2 f = (float2(q) + 0.5) * float(a.s) / float(a.s1) - 0.5;\n"
+     "    int2 i0 = int2(floor(f));\n"
+     "    float2 fr = f - float2(i0);\n"
+     "    float tol = max(4.0, 0.03 * z);\n"
+     "    float3 sum = 0.0;\n"
+     "    float ws = 0.0;\n"
+     "    for (int k = 0; k < 4; k++) {\n"
+     "        int2 o = int2(k & 1, k >> 1);\n"
+     "        int2 qq = clamp(i0 + o, int2(0), int2(a.gw1 - 1, a.gh1 - 1));\n"
+     "        if (pn1.read(uint2(qq)).w < 0.5) continue;\n"
+     "        float3 Pk;\n"
+     "        float zk;\n"
+     "        if (!world_at(a, dt, probe_px(uint2(qq), a.s1), Pk, zk)) continue;\n"
+     "        float pd = abs(dot(Pk - P, n4.xyz)) / tol;\n"
+     "        float w = (o.x ? fr.x : 1.0 - fr.x) * (o.y ? fr.y : 1.0 - fr.y) * exp(-pd * pd) + 1e-6;\n"
+     "        uint2 b = uint2(qq) * a.n1 + dq * 2u;\n"
+     "        float3 L = up.read(b).rgb + up.read(b + uint2(1, 0)).rgb + up.read(b + uint2(0, 1)).rgb + up.read(b + uint2(1, 1)).rgb;\n"
+     "        sum += w * 0.25 * L;\n"
+     "        ws += w;\n"
+     "    }\n"
+     "    if (ws > 0.0) v.rgb += v.w * sum / ws;\n"
+     "    cur.write(v, t); }\n"
+     // Each pixel (at half resolution, `down` of the screen's apart; gi_upscale brings it to
+     // full with the gather's light): the light arriving over its facing, from cascade 0's
+     // four probes round it. Its slope from the depth round it (the nearer side each way) for which probes lie on
+     // its surface, its facing with the bumps for the light; cascade 0's directions worked
+     // out once for the group.
+     "kernel void rc_apply(depth2d<float> dt [[texture(0)]], texture2d<float> sf [[texture(1)]], texture2d<float> pn [[texture(2)]],\n"
+     "                     texture2d<float> c0 [[texture(4)]], texture2d<float, access::write> out [[texture(6)]],\n"
+     "                     constant RCP &a [[buffer(6)]], uint2 p [[thread_position_in_grid]],\n"
+     "                     uint li [[thread_index_in_threadgroup]]) {\n"
+     "    threadgroup float3 dirs[64];\n"
+     "    if (li < a.n * a.n) dirs[li] = oct_dir((float2(li % a.n, li / a.n) + 0.5) / float(a.n));\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    if (p.x >= out.get_width() || p.y >= out.get_height()) return;\n"
+     "    float3 P;\n"
+     "    float z, dn = float(a.down);\n"
+     "    float2 px = min((float2(p) + 0.5) * dn, float2(a.sx, a.sy) - 0.5);\n"
+     "    if (!world_at(a, dt, px, P, z)) { out.write(0.0, p); return; }\n"
+     "    float3 dx[2], dy[2];\n"
+     "    for (int k = 0; k < 2; k++) {\n"
+     "        float2 ox = float2(k ? dn : -dn, 0.0), oy = float2(0.0, k ? dn : -dn);\n"
+     "        float3 Px, Py;\n"
+     "        float zx, zy;\n"
+     "        dx[k] = (world_at(a, dt, clamp(px + ox, float2(0.5), float2(a.sx, a.sy) - 0.5), Px, zx) ? Px - P : 0.0) * (k ? 1.0 : -1.0);\n"
+     "        dy[k] = (world_at(a, dt, clamp(px + oy, float2(0.5), float2(a.sx, a.sy) - 0.5), Py, zy) ? Py - P : 0.0) * (k ? 1.0 : -1.0);\n"
+     "    }\n"
+     "    float3 ex = length_squared(dx[0]) > 0.0 && (length_squared(dx[1]) == 0.0 || length_squared(dx[0]) < length_squared(dx[1])) ? dx[0] : dx[1];\n"
+     "    float3 ey = length_squared(dy[0]) > 0.0 && (length_squared(dy[1]) == 0.0 || length_squared(dy[0]) < length_squared(dy[1])) ? dy[0] : dy[1];\n"
+     "    float3 V = normalize(a.cam.xyz - P), geo = cross(ey, ex);\n"
+     "    geo = length_squared(geo) > 1e-12 ? normalize(geo) : V;\n"
+     "    if (dot(geo, V) < 0.0) geo = -geo;\n"
+     "    float3 s = sf.read(uint2(px)).xyz;\n"
+     "    float3 N = length(s) > 0.5 ? normalize(to_world(a, s)) : geo;\n"
+     "    float2 f = px / float(a.s) - 0.5;\n"
+     "    int2 i0 = int2(floor(f));\n"
+     "    float2 fr = f - float2(i0);\n"
+     "    float tol = max(4.0, 0.03 * z);\n"
+     "    float3 E = 0.0;\n"
+     "    float ws = 0.0;\n"
+     "    for (int k = 0; k < 4; k++) {\n"
+     "        int2 o = int2(k & 1, k >> 1);\n"
+     "        int2 qq = clamp(i0 + o, int2(0), int2(a.gw - 1, a.gh - 1));\n"
+     "        if (pn.read(uint2(qq)).w < 0.5) continue;\n"
+     "        float3 Pk;\n"
+     "        float zk;\n"
+     "        if (!world_at(a, dt, probe_px(uint2(qq), a.s), Pk, zk)) continue;\n"
+     "        float pd = abs(dot(Pk - P, geo)) / tol;\n"
+     "        float w = (o.x ? fr.x : 1.0 - fr.x) * (o.y ? fr.y : 1.0 - fr.y) * exp(-pd * pd) + 1e-6;\n"
+     "        float3 e = 0.0;\n"
+     "        for (uint j = 0; j < a.n * a.n; j++) {\n"
+     "            uint2 dq = uint2(j % a.n, j / a.n);\n"
+     "            e += c0.read(uint2(qq) * a.n + dq).rgb * max(dot(N, dirs[j]), 0.0);\n"
+     "        }\n"
+     "        E += w * e;\n"
+     "        ws += w;\n"
+     "    }\n"
+     "    out.write(float4(ws > 0.0 ? E * (12.566371 / float(a.n * a.n) / ws) : 0.0, 1.0), p); }\n"
+     ;
+
+static id<MTLLibrary> rc_library(void)
+{
+    static id<MTLLibrary> lib;
+    if (!lib) {
+        NSError *error = nil;
+        lib = [mtl newLibraryWithSource:rc_source options:nil error:&error];
+        if (!lib) bl_fatal("radiance cascades shader: %s", error.localizedDescription.UTF8String);
+    }
+    return lib;
+}
+
+// With the Global Illumination, where the open map has its surfaces for rays (asked for
+// where its bake has none yet).
+static int rc_on(void)
+{
+    effect_settings();
+    if (!env_gi) return 0;
+    const struct bl_rebake *rb = bl_rebake_get(1, 1);
+    if (rb && rb->bake && !rb->trace) bl_rebake_want_trace();
+    return rb && rb->trace && rb->trace->glow_accel;
+}
+
+int bl_render_gi(void)
+{
+    effect_settings();
+    return env_gi;
+}
+
+// A texture of the cascades', kept between frames.
+static id<MTLTexture> rc_texture(int i, MTLPixelFormat pf, NSUInteger w, NSUInteger h)
+{
+    static id<MTLTexture> t[2 * BL_RC_CASCADES + 1];
+    if (!t[i] || t[i].width != w || t[i].height != h || t[i].pixelFormat != pf) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:w height:h mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        td.storageMode = MTLStorageModePrivate;
+        t[i] = [mtl newTextureWithDescriptor:td];
+    }
+    return t[i];
+}
+
+// Traces the cascades into rc_light, for this frame's depth and surfaces (gi_run adds it).
+static void rc_run(id<MTLTexture> color, id<MTLTexture> depth, id<MTLTexture> z)
+{
+    const struct bl_rebake *rb = bl_rebake_get(1, 1);
+    const struct bl_trace *tr = rb ? rb->trace : NULL;
+    if (!tr || !tr->glow_accel) return;
+    static id<MTLComputePipelineState> kp, kt, km, ka;
+    id<MTLLibrary> lib = rc_library();
+    kernel_of(lib, @"rc_probe", &kp), kernel_of(lib, @"rc_trace", &kt), kernel_of(lib, @"rc_merge", &km);
+    kernel_of(lib, @"rc_apply", &ka);
+    NSUInteger W = depth.width, H = depth.height;
+    struct rc_params a = {0};
+    view_lights();  // frame_cam
+    memcpy(a.rows, view_rows, sizeof a.rows);
+    memcpy(a.cam, frame_cam, 12);
+    a.sx = (float)W, a.sy = (float)H, a.p00 = view_proj.p00, a.p11 = view_proj.p11;
+    a.alpha = view_proj.alpha, a.beta = view_proj.beta;
+    a.glow = RC_GLOW, a.bias = 1.0f, a.glows = tr->glow_accel != nil;
+    struct { uint32_t s, gw, gh, n; } cs[BL_RC_CASCADES];
+    id<MTLTexture> pn[BL_RC_CASCADES], rad[BL_RC_CASCADES];
+    for (int c = 0; c < BL_RC_CASCADES; c++) {
+        cs[c].s = RC_S0 << c, cs[c].n = BL_RC_N0 << c;
+        cs[c].gw = (uint32_t)((W + cs[c].s - 1) / cs[c].s), cs[c].gh = (uint32_t)((H + cs[c].s - 1) / cs[c].s);
+        pn[c] = rc_texture(2 * c, MTLPixelFormatRGBA16Float, cs[c].gw, cs[c].gh);
+        rad[c] = rc_texture(2 * c + 1, MTLPixelFormatRGBA16Float, cs[c].gw * cs[c].n, cs[c].gh * cs[c].n);
+    }
+    id<MTLTexture> light = rc_texture(2 * BL_RC_CASCADES, MTLPixelFormatRGBA16Float, z.width, z.height);
+    BLCompute *e = stat_compute("rc_trace");
+    [e setAccelerationStructure:tr->accel atIndex:0];
+    [e setBuffer:tr->tris offset:0 atIndex:3];
+    if (a.glows) [e setAccelerationStructure:tr->glow_accel atIndex:5], [e setBuffer:tr->glow_tris offset:0 atIndex:7];
+    [e setTexture:tr->glow_textures atIndex:8];
+    [e setTexture:depth atIndex:0];
+    [e setTexture:surface_texture(color) atIndex:1];
+    MTLSize tg = MTLSizeMake(8, 8, 1);
+    for (int c = 0; c < BL_RC_CASCADES; c++) {
+        a.s = cs[c].s, a.gw = cs[c].gw, a.gh = cs[c].gh, a.n = cs[c].n;
+        a.t0 = c ? bl_rc_reach(c - 1) : 0, a.t1 = bl_rc_reach(c);
+        [e setBytes:&a length:sizeof a atIndex:6];
+        [e setTexture:pn[c] atIndex:2];
+        [e setComputePipelineState:kp];
+        [e dispatchThreadgroups:MTLSizeMake((a.gw + 7) / 8, (a.gh + 7) / 8, 1) threadsPerThreadgroup:tg];
+        [e setTexture:rad[c] atIndex:4];
+        [e setComputePipelineState:kt];
+        [e dispatchThreadgroups:MTLSizeMake((a.gw * a.n + 7) / 8, (a.gh * a.n + 7) / 8, 1) threadsPerThreadgroup:tg];
+    }
+    [e setComputePipelineState:km];
+    for (int c = BL_RC_CASCADES - 2; c >= 0; c--) {
+        a.s = cs[c].s, a.gw = cs[c].gw, a.gh = cs[c].gh, a.n = cs[c].n;
+        a.s1 = cs[c + 1].s, a.gw1 = cs[c + 1].gw, a.gh1 = cs[c + 1].gh, a.n1 = cs[c + 1].n;
+        [e setBytes:&a length:sizeof a atIndex:6];
+        [e setTexture:pn[c] atIndex:2];
+        [e setTexture:pn[c + 1] atIndex:3];
+        [e setTexture:rad[c] atIndex:4];
+        [e setTexture:rad[c + 1] atIndex:5];
+        [e dispatchThreadgroups:MTLSizeMake((a.gw * a.n + 7) / 8, (a.gh * a.n + 7) / 8, 1) threadsPerThreadgroup:tg];
+    }
+    [e endEncoding];
+    // Each pixel's light, from cascade 0.
+    e = stat_compute("rc_apply");
+    a.s = cs[0].s, a.gw = cs[0].gw, a.gh = cs[0].gh, a.n = cs[0].n, a.down = (uint32_t)((W + z.width / 2) / z.width);
+    [e setTexture:depth atIndex:0];
+    [e setTexture:surface_texture(color) atIndex:1];
+    [e setBytes:&a length:sizeof a atIndex:6];
+    [e setTexture:pn[0] atIndex:2];
+    [e setTexture:rad[0] atIndex:4];
+    [e setTexture:light atIndex:6];
+    [e setComputePipelineState:ka];
+    [e dispatchThreadgroups:MTLSizeMake((light.width + 7) / 8, (light.height + 7) / 8, 1) threadsPerThreadgroup:tg];
+    [e endEncoding];
+    rc_light = light, rc_light_frame = frames;
+    static int told;
+    if (!told) told = 1, fprintf(stderr, "[rc] tracing: %d cascades, cascade 0 %ux%u probes of %u directions\n", BL_RC_CASCADES,
+                                 cs[0].gw, cs[0].gh, cs[0].n * cs[0].n);
+}
+
+// --- live lamps -----------------------------------------------------------------------------
+//
+// The Shadows drop-down's "Raytraced" (BL_LIVE_LAMPS, with BL_SHADOWS and the rebaked lighting, for maps whose
+// bake has its light less the lamps', lm_bake.h bl_bake_shipped's bounce): the light of the
+// map's lamps (bl_bake_lamp: its steady point and spot lights with a fixture you can see)
+// falls each frame instead of being baked. The lightmaps then hold everything else (the
+// sky, the hidden fills, and all the bounced light, the lamps' included); here each pixel
+// of the map's own surfaces (albedo_texture's alpha 0.8: lightmapped) takes each lamp's
+// light as the bake gave it off (the same falloff, reach and strength), over its own facing
+// (surface_texture, bumps included), with a ray to a point on a ball BL_LIVE_LAMPS_SOFT
+// units across round the lamp, a new one each frame for the TAA to blend (shadows crisp
+// where they meet their caster, softer further away), stopped by the map's surfaces and
+// props (bl_trace's accel) and by the characters as they stand this frame (lamp_capture:
+// their skinned draws drawn again, writing their world positions, into a structure built
+// each frame). And the lamps' shine on those surfaces (GGX, the surface's roughness, a
+// dielectric's 4%), BL_LIVE_LAMPS_SPEC times it. The lamps are picked per 16 x 16 tile
+// (those whose reach meets the tile's box), at most LAMP_TILE a tile. Added to the picture
+// in the light it is lit in: the game's shaders give a surface its colour times the
+// lightmap's light gamma-encoded (bl_lightmap_rebaked), so the picture, decoded, gains the
+// colour decoded times the lamps' light. A lamp further than where its light falls under
+// LAMP_CUT is left out there. Past white the light rolls off towards LAMP_PEAK times white, its
+// colour kept: the game's lightmaps held it at white, and taken as it is a street lamp's pool
+// came to several times white and washed the pavement and walls out. The game's own character
+// shadows (the shadow atlas's receivers) and the object shadows (pshadow) are not drawn: these
+// shadows are theirs. A spot's light falls in the shape of a real fixture's (bl_ies, lm_bake.m's
+// ies_shape, lamp_at). BL_LIVE_LAMPS=show: the lamps' light alone.
+
+#define LAMP_TILE 96
+#define LAMP_CUT 0.0004f
+#define LAMP_PEAK 2.0f
+#define LAMP_CAP_MAX (1u << 21)  // character vertices a frame
+
+struct lamp_params {
+    float rows[3][4], cam[4];
+    float sx, sy, p00, p11, alpha, beta;
+    uint32_t nlamps, chars, frame, show;
+    float spec, soft, cut, peak;
+};
+
+static NSString *const lamp_source =
+    @"#include <metal_stdlib>\n"
+     "#include <metal_raytracing>\n"
+     "using namespace metal;\n"
+     "using namespace raytracing;\n"
+     "#define LAMP_TILE 96\n"
+     "#define LAMP_HEAD 24.0\n"
+     "struct LP { float4 rows[3], cam; float sx, sy, p00, p11, alpha, beta; uint nlamps, chars, frame, show;\n"
+     "            float spec, soft, cut, peak; };\n"
+     "struct BL { float4 o, i, n, sp, att; };\n"  // struct bl_bake_light
+     "static uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }\n"
+     "static float rnd(thread uint &s) { s = hash(s); return float(s >> 8) * (1.0 / 16777216.0); }\n"
+     "static float3 to_world(constant LP &a, float3 v) { return v.x * a.rows[0].xyz + v.y * a.rows[1].xyz + v.z * a.rows[2].xyz; }\n"
+     "static float3 to_view(constant LP &a, float3 w) { return float3(dot(a.rows[0].xyz, w), dot(a.rows[1].xyz, w), dot(a.rows[2].xyz, w)); }\n"
+     "static float view_z(constant LP &a, float d) { return d >= 0.99999 || d <= 0.0 ? 0.0 : a.beta / (d - a.alpha); }\n"
+     "static float3 view_at(constant LP &a, float2 px, float z) {\n"
+     "    return float3((px.x * 2.0 / a.sx - 1.0) * z / a.p00, (1.0 - px.y * 2.0 / a.sy) * z / a.p11, z); }\n"
+     // A lamp's light at P (direction dir, distance dist) before its facing, as the bake's; a
+     // spot with a real fixture's shape (n.w) takes that shape's light at the angle off its
+     // axis (i.w degrees of it a degree) instead of the cone's.
+     "static float3 lamp_at(device const BL &L, device const float *ies, float3 P, thread float3 &dir, thread float &dist) {\n"
+     "    float3 dl = L.o.xyz - P;\n"
+     "    float len = length(dl);\n"
+     "    dir = dl / max(len, 1e-3), dist = max(len, 1.0);\n"
+     "    if (len < 1e-3 || (L.sp.w > 0.0 && dist > L.sp.w)) return 0.0;\n"
+     "    float win = 1.0;\n"
+     "    if (L.sp.w > 0.0) { float x = dist / L.sp.w; x = 1.0 - x * x * x * x; win = x * x; }\n"
+     "    float fall = 1.0 / max(L.att.x + L.att.y * dist + L.att.z * dist * dist, 1e-6);\n"
+     "    if (int(L.o.w) == 2) {\n"
+     "        float d2 = -dot(dir, L.n.xyz);\n"
+     "        if (d2 <= L.sp.y) return 0.0;\n"
+     "        if (L.n.w > 0.0) {\n"
+     "            float x = min(acos(min(d2, 1.0)) * 57.29578 * L.i.w, 179.0);\n"
+     "            device const float *s = ies + (uint(L.n.w) - 1u) * 181u;\n"
+     "            uint j = uint(x);\n"
+     "            fall *= mix(s[j], s[j + 1u], x - float(j));\n"
+     "        } else {\n"
+     "            fall *= d2;\n"
+     "            if (d2 <= L.sp.x) { float t = (d2 - L.sp.y) / (L.sp.x - L.sp.y); fall *= L.sp.z != 0.0 && L.sp.z != 1.0 ? pow(t, L.sp.z) : t; }\n"
+     "        }\n"
+     "    }\n"
+     "    return L.i.xyz * (fall * win); }\n"
+     // (0.1: one that glows as well, bl_glow_tag.)
+     "static bool lit_lm(texture2d<float> alb, uint2 p) { float a = alb.read(p).a; return abs(a - 0.8) < 0.012 || abs(a - 0.1) < 0.012; }\n"
+     "kernel void lamp_main(depth2d<float> dt [[texture(0)]], texture2d<float> sf [[texture(1)]], texture2d<float> alb [[texture(2)]],\n"
+     "                      texture2d<float, access::write> dif [[texture(3)]], texture2d<float, access::write> spc [[texture(4)]],\n"
+     "                      primitive_acceleration_structure acc [[buffer(0)]], primitive_acceleration_structure cacc [[buffer(1)]],\n"
+     "                      device const BL *L [[buffer(2)]], device const float4 *bound [[buffer(4)]],\n"
+     "                      device const float *ies [[buffer(5)]], constant LP &a [[buffer(6)]],\n"
+     "                      uint2 p [[thread_position_in_grid]], uint li [[thread_index_in_threadgroup]],\n"
+     "                      uint2 tg [[threadgroup_position_in_grid]]) {\n"
+     "    threadgroup atomic_uint zlo, zhi, count;\n"
+     "    threadgroup ushort list[LAMP_TILE];\n"
+     "    if (li == 0) { atomic_store_explicit(&zlo, 0x7f7fffffu, memory_order_relaxed); atomic_store_explicit(&zhi, 0u, memory_order_relaxed);\n"
+     "                   atomic_store_explicit(&count, 0u, memory_order_relaxed); }\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    bool in = p.x < uint(a.sx) && p.y < uint(a.sy);\n"
+     "    float z = in ? view_z(a, dt.read(p)) : 0.0;\n"
+     "    bool mine = in && z > 0.0 && lit_lm(alb, p);\n"
+     "    if (mine) { atomic_fetch_min_explicit(&zlo, as_type<uint>(z), memory_order_relaxed);\n"
+     "                atomic_fetch_max_explicit(&zhi, as_type<uint>(z), memory_order_relaxed); }\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    float z0 = as_type<float>(atomic_load_explicit(&zlo, memory_order_relaxed));\n"
+     "    float z1 = as_type<float>(atomic_load_explicit(&zhi, memory_order_relaxed));\n"
+     // The tile's box in view space, and the lamps whose reach meets it.
+     "    if (z1 >= z0) {\n"
+     "        float2 n0 = float2(float(tg.x * 16u) * 2.0 / a.sx - 1.0, 1.0 - float(tg.y * 16u + 16u) * 2.0 / a.sy);\n"
+     "        float2 n1 = float2(float(tg.x * 16u + 16u) * 2.0 / a.sx - 1.0, 1.0 - float(tg.y * 16u) * 2.0 / a.sy);\n"
+     "        float2 s = float2(1.0 / a.p00, 1.0 / a.p11);\n"
+     "        float3 lo = float3(min(n0 * s * z0, n0 * s * z1), z0), hi = float3(max(n1 * s * z0, n1 * s * z1), z1);\n"
+     "        for (uint i = li; i < a.nlamps; i += 256u) {\n"
+     "            float4 b = bound[i];\n"
+     "            float3 c = to_view(a, b.xyz - a.cam.xyz);\n"
+     "            float3 q = clamp(c, lo, hi);\n"
+     "            if (dot(q - c, q - c) > b.w * b.w) continue;\n"
+     "            uint k = atomic_fetch_add_explicit(&count, 1u, memory_order_relaxed);\n"
+     "            if (k < LAMP_TILE) list[k] = ushort(i);\n"
+     "        }\n"
+     "    }\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    if (!in) return;\n"
+     "    if (!mine) { dif.write(0.0, p); spc.write(0.0, p); return; }\n"
+     "    uint n = min(atomic_load_explicit(&count, memory_order_relaxed), uint(LAMP_TILE));\n"
+     "    float2 px = float2(p) + 0.5;\n"
+     "    float3 Pv = view_at(a, px, z), P = a.cam.xyz + to_world(a, Pv), V = normalize(a.cam.xyz - P);\n"
+     // The surface's own slope from the depth round it (the nearer side each way), for where
+     // the rays start and which side of it a lamp is on; its facing with the bumps for the light.
+     "    float3 dx[2], dy[2];\n"
+     "    for (int k = 0; k < 2; k++) {\n"
+     "        float2 ox = float2(k ? 1.0 : -1.0, 0.0), oy = float2(0.0, k ? 1.0 : -1.0);\n"
+     "        float zx = view_z(a, dt.read(uint2(clamp(px + ox, float2(0.5), float2(a.sx, a.sy) - 0.5))));\n"
+     "        float zy = view_z(a, dt.read(uint2(clamp(px + oy, float2(0.5), float2(a.sx, a.sy) - 0.5))));\n"
+     "        dx[k] = (view_at(a, px + ox, zx > 0.0 ? zx : z) - Pv) * (k ? 1.0 : -1.0);\n"
+     "        dy[k] = (view_at(a, px + oy, zy > 0.0 ? zy : z) - Pv) * (k ? 1.0 : -1.0);\n"
+     "    }\n"
+     "    float3 ex = abs(dx[0].z) < abs(dx[1].z) ? dx[0] : dx[1], ey = abs(dy[0].z) < abs(dy[1].z) ? dy[0] : dy[1];\n"
+     "    float3 G = normalize(to_world(a, cross(ey, ex)));\n"
+     "    if (dot(G, V) < 0.0) G = -G;\n"
+     "    float4 s4 = sf.read(p);\n"
+     "    float3 N = length(s4.xyz) > 0.5 ? normalize(to_world(a, s4.xyz)) : G;\n"
+     "    float rough = s4.w >= 0.0 ? clamp(s4.w, 0.25, 1.0) : 0.7, al = rough * rough, a2 = al * al;\n"
+     "    float NV = max(dot(N, V), 1e-3);\n"
+     "    float3 o = P + G * (0.5 + 0.002 * z) + V * 0.25;\n"
+     "    intersector<> it;\n"  // shadow rays: whether anything is met, nothing about it
+
+     "    it.assume_geometry_type(geometry_type::triangle);\n"
+     "    it.accept_any_intersection(true);\n"
+     "    uint seed = hash(p.x * 1973u + p.y * 9277u + a.frame * 26699u);\n"
+     "    float3 E = 0.0, S = 0.0;\n"
+     "    for (uint j = 0; j < n; j++) {\n"
+     "        device const BL &l = L[list[j]];\n"
+     "        float3 dir;\n"
+     "        float dist;\n"
+     "        float3 I = lamp_at(l, ies, P, dir, dist);\n"
+     "        float c = dot(N, dir);\n"
+     "        if (c <= 0.0 || dot(G, dir) <= 0.0 || max(I.x, max(I.y, I.z)) * c < a.cut) continue;\n"
+     // The lamp's own head (its globe, hood and arm round the light) is not lit by it: its
+     // light starts inside, past any shadow test, and its random point made the neck blink.
+     "        if (dist < LAMP_HEAD + a.soft + 2.0) continue;\n"
+     "        float zr = rnd(seed) * 2.0 - 1.0, ph = 6.2831853 * rnd(seed), r = a.soft * pow(rnd(seed), 1.0 / 3.0);\n"
+     "        float3 q = l.o.xyz + r * float3(sqrt(1.0 - zr * zr) * cos(ph), sqrt(1.0 - zr * zr) * sin(ph), zr) - o;\n"
+     "        float ql = length(q);\n"
+     // Nor does that head stop its light.
+     "        ray sr(o, q / ql, 0.0, ql - LAMP_HEAD);\n"
+     "        if (it.intersect(sr, acc).type != intersection_type::none) continue;\n"
+     "        if (a.chars && it.intersect(sr, cacc).type != intersection_type::none) continue;\n"
+     "        E += I * c;\n"
+     "        float3 H = normalize(dir + V);\n"
+     "        float NH = max(dot(N, H), 0.0), VH = max(dot(V, H), 0.0);\n"
+     "        float D = a2 / (3.14159265 * pow(NH * NH * (a2 - 1.0) + 1.0, 2.0));\n"
+     "        float k = al * 0.5, Gs = (c / (c * (1.0 - k) + k)) * (NV / (NV * (1.0 - k) + k));\n"
+     "        float F = 0.04 + 0.96 * pow(1.0 - VH, 5.0);\n"
+     "        S += I * (3.14159265 * D * Gs * F / (4.0 * NV));\n"
+     "    }\n"
+     "    float m = max(E.x, max(E.y, E.z));\n"
+     "    if (m > 1.0) E *= (1.0 + (m - 1.0) / (1.0 + (m - 1.0) / (a.peak - 1.0))) / m;\n"
+     "    dif.write(float4(E, 0.0), p);\n"
+     "    spc.write(float4(S * a.spec, 0.0), p); }\n"
+     "struct VO { float4 pos [[position]]; };\n"
+     "vertex VO lamp_vs(uint id [[vertex_id]]) {\n"
+     "    VO v; float2 t = float2((id << 1) & 2, id & 2); v.pos = float4(t * 2.0 - 1.0, 0.0, 1.0); return v; }\n"
+     // Onto the picture (read where it is drawn), decoded, plus the colour decoded times the
+     // lamps' light and their shine, encoded again; or that light alone.
+     "fragment float4 lamp_compose(VO in [[stage_in]], float4 c [[color(0)]], texture2d<float> dif [[texture(0)]],\n"
+     "                             texture2d<float> spc [[texture(1)]], texture2d<float> alb [[texture(2)]],\n"
+     "                             constant uint &show [[buffer(0)]]) {\n"
+     "    uint2 p = uint2(in.pos.xy);\n"
+     "    float3 E = dif.read(p).rgb, S = spc.read(p).rgb;\n"
+     "    float3 l = pow(alb.read(p).rgb, 2.2) * E + S;\n"
+     "    if (show) return float4(pow(l, 1.0 / 2.2), c.a);\n"
+     "    if (all(l <= 0.0)) return c;\n"
+     "    return float4(pow(pow(max(c.rgb, 0.0), 2.2) + l, 1.0 / 2.2), c.a); }\n";
+
+static id<MTLLibrary> lamp_library(void)
+{
+    static id<MTLLibrary> lib;
+    if (!lib) {
+        NSError *error = nil;
+        lib = [mtl newLibraryWithSource:lamp_source options:nil error:&error];
+        if (!lib) bl_fatal("live lamps shader: %s", error.localizedDescription.UTF8String);
+    }
+    return lib;
+}
+
+static float env_lamps_spec = -1, env_lamps_soft = 3;
+static int lamps_wanted(void)
+{
+    if (env_lamps_spec < 0) {
+        env_lamps_spec = getenv("BL_LIVE_LAMPS_SPEC") ? (float)atof(getenv("BL_LIVE_LAMPS_SPEC")) : 1;
+        if (getenv("BL_LIVE_LAMPS_SOFT")) env_lamps_soft = (float)atof(getenv("BL_LIVE_LAMPS_SOFT"));
+    }
+    effect_settings();
+    return env_lamps && env_shadows && env_rebake;
+}
+
+// Whether the map open has its lamps live: wanted, and its bake has the light less theirs.
+static int lamps_live(const struct bl_rebake *rb)
+{
+    return lamps_wanted() && rb && rb->bake && rb->bake->bounce && rb->trace && rb->trace->nlamps;
+}
+static int lamps_now(void) { return lamps_live(bl_rebake_get(0, 1)); }
+
+// Whether a draw lays the game's own shadows (its shadow atlas) on the world view, which the
+// live lamps' shadows stand in for: not drawn with them.
+static int lamps_skip(const struct d3d_state *s)
+{
+    if (!shadow_atlas || !s->ps || s->render_target[0] != s->back_buffer) return 0;
+    static unsigned long at = ~0ul;
+    static int on;
+    if (at != frames) at = frames, on = lamps_now();
+    if (!on) return 0;
+    BLShader *ps = shader_of(s->ps);
+    for (int i = 0; i < 8; i++)
+        if ((ps->info.sampler_mask & (1u << i)) && s->texture[i] == shadow_atlas) return 1;
+    return 0;
+}
+
+// The characters' draws this frame (render_draw, skinned ones of the world view) and their
+// triangles, each corner a vertex of lamp_capture's list (BLMotionDraw cap_off).
+static NSMutableArray<BLMotionDraw *> *lamp_casters;
+static NSMutableData *lamp_cap_ix;
+static uint32_t lamp_cap_slots;
+static unsigned long lamp_casters_frame = ~0ul;
+
+static void lamp_caster_note(BLMotionDraw *m)
+{
+    if (m->rigid || !m->ib.contents || (!lamps_wanted() && !rtr_wanted())) return;
+    if (lamp_casters_frame != frames) {
+        lamp_casters_frame = frames, lamp_cap_slots = 0;
+        if (!lamp_casters) lamp_casters = [NSMutableArray new], lamp_cap_ix = [NSMutableData new];
+        [lamp_casters removeAllObjects], lamp_cap_ix.length = 0;
+    }
+    int is32 = m->it == MTLIndexTypeUInt32;
+    const uint8_t *ix = (const uint8_t *)m->ib.contents + m->io;
+    uint32_t lo = UINT32_MAX, hi = 0;
+    for (uint32_t i = 0; i < m->ic; i++) {
+        uint32_t v = is32 ? ((const uint32_t *)ix)[i] : ((const uint16_t *)ix)[i];
+        lo = v < lo ? v : lo, hi = v > hi ? v : hi;
+    }
+    if (!m->ic || m->ic % 3 || hi - lo >= LAMP_CAP_MAX || lamp_cap_slots + (hi - lo + 1) > LAMP_CAP_MAX) return;
+    uint32_t region = lamp_cap_slots;
+    lamp_cap_slots += hi - lo + 1;
+    m->cap_off = (int32_t)((int64_t)region - lo - m->bv);
+    NSUInteger at = lamp_cap_ix.length;
+    m->cap_ix = (uint32_t)(at / 4);
+    lamp_cap_ix.length += (NSUInteger)m->ic * 4;
+    uint32_t *out = (uint32_t *)((uint8_t *)lamp_cap_ix.mutableBytes + at);
+    for (uint32_t i = 0; i < m->ic; i++) out[i] = region + (is32 ? ((const uint32_t *)ix)[i] : ((const uint16_t *)ix)[i]) - lo;
+    [lamp_casters addObject:m];
+}
+
+// The characters drawn again for their world positions, and a structure of their
+// triangles built from them; nil when there are none this frame. Once a frame (lamp_chars).
+static id<MTLAccelerationStructure> lamp_capture(void)
+{
+    if (lamp_casters_frame != frames || !lamp_casters.count) return nil;
+    lamp_casters_frame = ~0ul;
+    static id<MTLBuffer> cap, scratch;
+    static id<MTLAccelerationStructure> accel;
+    static NSMutableDictionary<NSData *, id> *pipes;
+    if (!pipes) pipes = [NSMutableDictionary new];
+    if (!cap || cap.length < 16 * (NSUInteger)lamp_cap_slots)
+        cap = [mtl newBufferWithLength:16 * (NSUInteger)(lamp_cap_slots + lamp_cap_slots / 2) options:MTLResourceStorageModePrivate];
+    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+    rp.renderTargetWidth = 1, rp.renderTargetHeight = 1, rp.defaultRasterSampleCount = 1;
+    BLRender *e = stat_render(rp, "lamp_capture");
+    [e setVertexBuffer:zero_buffer offset:0 atIndex:16];
+    [e setVertexBuffer:cap offset:0 atIndex:24];
+    uint32_t drawn = 0, kept = 0;  // kept: indices of the casters drawn, moved together below
+    uint32_t *cap_ix = lamp_cap_ix.mutableBytes;
+    for (BLMotionDraw *m in lamp_casters) {
+        struct pipe_key pk;
+        memset(&pk, 0, sizeof pk);
+        pk.vs = m->key.vs, pk.vsv = m->key.vsv;
+        pk.vsv.capture = 1, pk.vsv.motion = 0, pk.vsv.smooth_normal = 0, pk.vsv.tess = 0, pk.vsv.strand = 0;
+        memcpy(pk.attr, m->key.attr, sizeof pk.attr);
+        memcpy(pk.stride, m->key.stride, sizeof pk.stride);
+        memcpy(pk.constant, m->key.constant, sizeof pk.constant);
+        NSData *kd = [NSData dataWithBytes:&pk length:sizeof pk];
+        id p = pipes[kd];
+        if (!p) {
+            unsigned long waiting = frame_waiting;
+            id<MTLFunction> vf = shader_function(m->vs, &pk.vsv);
+            if (!vf && frame_waiting != waiting) continue;  // built in the background
+            MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+            d.vertexFunction = vf;
+            d.vertexDescriptor = vertex_descriptor(&pk);
+            d.rasterizationEnabled = NO;
+            NSError *error = nil;
+            p = vf ? [mtl newRenderPipelineStateWithDescriptor:d error:&error] : nil;
+            if (!p) fprintf(stderr, "[lamps] a character's pipeline failed: %s\n",
+                            error ? error.localizedDescription.UTF8String : "the shader does not compile");
+            pipes[kd] = p ? p : [NSNull null];
+        }
+        if (!p || p == [NSNull null]) continue;
+        // its world position from its clip position: the inverse of the view-projection (c8-c11)
+        const float(*c)[4] = m->c.bytes;
+        double vp[4][4], inv[4][4];
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++) vp[i][j] = c[8 + i][j];
+        if (!invert4d(vp, inv)) continue;
+        float capm[5][4] = {{0}};
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++) capm[i][j] = (float)inv[i][j];
+        capm[4][0] = (float)m->cap_off;
+        [e setRenderPipelineState:p];
+        for (int b = 0; b < 16; b++)
+            if (m->vb[b]) [e setVertexBuffer:m->vb[b] offset:m->vo[b] atIndex:(NSUInteger)b];
+        [e setVertexBytes:m->c.bytes length:m->c.length atIndex:20];
+        [e setVertexBytes:&m->vp length:sizeof m->vp atIndex:21];
+        [e setVertexBytes:capm length:sizeof capm atIndex:25];
+        [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:m->ic indexType:m->it indexBuffer:m->ib
+               indexBufferOffset:m->io instanceCount:1 baseVertex:m->bv baseInstance:0];
+        // One left out (its shader still being built) wrote no positions: no triangles of it.
+        if (kept != m->cap_ix) memmove(cap_ix + kept, cap_ix + m->cap_ix, (size_t)m->ic * 4);
+        kept += m->ic, drawn++;
+    }
+    [e endEncoding];
+    if (!drawn) return nil;
+    lamp_cap_ix.length = (NSUInteger)kept * 4;
+    NSUInteger io;
+    id<MTLBuffer> ib = upload(lamp_cap_ix.bytes, lamp_cap_ix.length, &io);
+    MTL4AccelerationStructureTriangleGeometryDescriptor *geo = [MTL4AccelerationStructureTriangleGeometryDescriptor new];
+    geo.vertexBuffer = (MTL4BufferRange){cap.gpuAddress, 16 * (uint64_t)lamp_cap_slots}, geo.vertexStride = 16;
+    geo.vertexFormat = MTLAttributeFormatFloat3;
+    geo.indexBuffer = (MTL4BufferRange){ib.gpuAddress + io, lamp_cap_ix.length}, geo.indexType = MTLIndexTypeUInt32;
+    geo.triangleCount = lamp_cap_ix.length / 12, geo.opaque = YES;
+    MTL4PrimitiveAccelerationStructureDescriptor *ad = [MTL4PrimitiveAccelerationStructureDescriptor new];
+    ad.geometryDescriptors = @[ geo ];
+    ad.usage = MTLAccelerationStructureUsagePreferFastBuild;
+    MTLAccelerationStructureSizes sz = [mtl accelerationStructureSizesWithDescriptor:ad];
+    if (!accel || accel.size < sz.accelerationStructureSize)
+        accel = [mtl newAccelerationStructureWithSize:sz.accelerationStructureSize + sz.accelerationStructureSize / 2];
+    if (!scratch || scratch.length < sz.buildScratchBufferSize)
+        scratch = [mtl newBufferWithLength:sz.buildScratchBufferSize + sz.buildScratchBufferSize / 2
+                                   options:MTLResourceStorageModePrivate];
+    mtl4_track(cap), mtl4_track(ib);
+    BLCompute *b = stat_compute("lamp_build");
+    [b buildAccelerationStructure:accel descriptor:ad scratch:scratch];
+    [b endEncoding];
+    static int told;
+    if (!told) told = 1, fprintf(stderr, "[lamps] characters' shadows: %u draws, %lu triangles\n", drawn,
+                                 (unsigned long)(lamp_cap_ix.length / 12));
+    return accel;
+}
+
+// This frame's characters for rays (lamp_capture), for the live lamps and the traced reflections.
+static id<MTLAccelerationStructure> lamp_chars(void)
+{
+    static unsigned long at = ~0ul;
+    static id<MTLAccelerationStructure> a;
+    if (at != frames) at = frames, a = lamp_capture();
+    return a;
+}
+
+static id<MTLTexture> lamp_texture(int i, NSUInteger w, NSUInteger h)
+{
+    static id<MTLTexture> t[2];
+    if (!t[i] || t[i].width != w || t[i].height != h) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w
+                                                                                     height:h mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        td.storageMode = MTLStorageModePrivate;
+        t[i] = [mtl newTextureWithDescriptor:td];
+    }
+    return t[i];
+}
+
+// From post_run: the lamps' light and shine added onto `base` (a copy of the world view), for
+// this frame's depth, surfaces and colours.
+static void lamps_run(id<MTLTexture> base, id<MTLTexture> color, id<MTLTexture> depth)
+{
+    const struct bl_rebake *rb = bl_rebake_get(0, 1);
+    if (!lamps_live(rb)) return;
+    const struct bl_trace *tr = rb->trace;
+    // Each lamp's centre and how far its light falls before it is under LAMP_CUT (or its
+    // reach), for picking them per tile; once per map.
+    static id<MTLBuffer> bound;
+    // By the map's count too: a later map's trace can land on a freed one's address.
+    static const struct bl_trace *bound_of;
+    static int bound_gen = -1;
+    if (bound_of != tr || bound_gen != rb->gen) {
+        bound_of = tr, bound_gen = rb->gen;
+        bound = [mtl newBufferWithLength:16 * ((NSUInteger)tr->nlamps + 1) options:MTLResourceStorageModeShared];
+        const struct bl_bake_light *l = tr->lamps.contents;
+        float (*o)[4] = bound.contents;
+        for (int i = 0; i < tr->nlamps; i++) {
+            float m = fmaxf(l[i].i[0], fmaxf(l[i].i[1], l[i].i[2])) / LAMP_CUT, a = l[i].att[2], b = l[i].att[1], c = l[i].att[0] - m;
+            float d = a > 0 ? (-b + sqrtf(fmaxf(b * b - 4 * a * c, 0))) / (2 * a) : b > 0 ? -c / b : 1e5f;
+            if (l[i].sp[3] > 0 && l[i].sp[3] < d) d = l[i].sp[3];
+            memcpy(o[i], l[i].o, 12), o[i][3] = fmaxf(d, 1);
+        }
+    }
+    id<MTLAccelerationStructure> chars = lamp_chars();
+    static id<MTLComputePipelineState> k;
+    id<MTLLibrary> lib = lamp_library();
+    kernel_of(lib, @"lamp_main", &k);
+    NSUInteger W = depth.width, H = depth.height;
+    struct lamp_params a = {0};
+    view_lights();  // frame_cam
+    memcpy(a.rows, view_rows, sizeof a.rows);
+    memcpy(a.cam, frame_cam, 12);
+    a.sx = (float)W, a.sy = (float)H, a.p00 = view_proj.p00, a.p11 = view_proj.p11;
+    a.alpha = view_proj.alpha, a.beta = view_proj.beta;
+    a.nlamps = (uint32_t)tr->nlamps, a.chars = chars != nil, a.frame = (uint32_t)frames, a.show = (uint32_t)env_lamps_show;
+    a.spec = env_lamps_spec, a.soft = env_lamps_soft, a.cut = LAMP_CUT, a.peak = LAMP_PEAK;
+    id<MTLTexture> dif = lamp_texture(0, W, H), spc = lamp_texture(1, W, H);
+    BLCompute *e = stat_compute("lamp_main");
+    [e setComputePipelineState:k];
+    [e setAccelerationStructure:tr->accel atIndex:0];
+    [e setAccelerationStructure:chars ? chars : tr->accel atIndex:1];
+    [e setBuffer:tr->lamps offset:0 atIndex:2];
+    [e setBuffer:bound offset:0 atIndex:4];
+    static id<MTLBuffer> ies;
+    if (!ies) ies = [mtl newBufferWithBytes:bl_ies length:sizeof bl_ies options:MTLResourceStorageModeShared];
+    [e setBuffer:ies offset:0 atIndex:5];
+    [e setBytes:&a length:sizeof a atIndex:6];
+    [e setTexture:depth atIndex:0];
+    [e setTexture:surface_texture(color) atIndex:1];
+    [e setTexture:albedo_texture(color) atIndex:2];
+    [e setTexture:dif atIndex:3];
+    [e setTexture:spc atIndex:4];
+    [e dispatchThreadgroups:MTLSizeMake((W + 15) / 16, (H + 15) / 16, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    [e endEncoding];
+    static id<MTLRenderPipelineState> pipe;
+    static MTLPixelFormat pf;
+    if (!pipe || pf != base.pixelFormat) {
+        pf = base.pixelFormat;
+        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+        d.vertexFunction = [lib newFunctionWithName:@"lamp_vs"];
+        d.fragmentFunction = [lib newFunctionWithName:@"lamp_compose"];
+        d.colorAttachments[0].pixelFormat = pf;
+        NSError *error = nil;
+        pipe = [mtl newRenderPipelineStateWithDescriptor:d error:&error];
+        if (!pipe) bl_fatal("live lamps compose: %s", error.localizedDescription.UTF8String);
+    }
+    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+    rp.colorAttachments[0].texture = base;
+    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    BLRender *r = stat_render(rp, "lamp_compose");
+    [r setRenderPipelineState:pipe];
+    [r setFragmentTexture:dif atIndex:0];
+    [r setFragmentTexture:spc atIndex:1];
+    [r setFragmentTexture:albedo_texture(color) atIndex:2];
+    uint32_t show = (uint32_t)env_lamps_show;
+    [r setFragmentBytes:&show length:sizeof show atIndex:0];
+    [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [r endEncoding];
+    static int told;
+    if (!told) told = 1, fprintf(stderr, "[lamps] live: %d lamps, %lux%lu\n", tr->nlamps, (unsigned long)W, (unsigned long)H);
+}
+
+
+// --- traced reflections -------------------------------------------------------------------
+//
+// The Enhanced tab's "Raytraced Reflections" (BL_RT_REFLECTIONS, which turns the
+// reflections on by itself, with or without "Reflections", ssr_on): the
+// reflections' rays are traced through the map (bl_trace: the world, displacements, brush
+// entities and props, and the characters as they stand this frame, lamp_chars) instead of
+// searched for along the screen's depth, so what lies off the screen or behind something
+// is reflected too. The trace takes the screen-space trace's place (ssr_trace: the same
+// pixels, facing, ray directions and output); the blend over frames, the filter and
+// post_apply follow as before. Where a ray meets something the screen shows (the depth there within about 1%
+// of where it met), its colour is the picture's there, lit as it is drawn this frame;
+// elsewhere it is worked out from the map: the face's texture (a small copy, blurred to
+// the ray's width) times the bake's light at that point (bl_trace light), as the game's
+// shaders give a lightmapped surface (its colour times the light, gamma-encoded); a prop
+// its colour, a character a dark grey, each times the light where the ray started (the
+// picture over the surface's colour there). Rays into the sky or nothing within
+// RTR_REACH leave the game's cubemap. Maps without a shipped bake have no trace: their
+// reflections stay screen-space.
+
+#define RTR_REACH 8000.0f
+
+struct rtr_params {
+    float rows[3][4], cam[4];
+    float hsize[2], full[2];
+    float p00, p11, strength, fresnel, wet, max_dist;
+    uint32_t chars, albedo, scale, pad;
+    float frame, pad1;  // ssr_params' frame
+};
+
+static NSString *const rtr_source =
+    @"#include <metal_stdlib>\n"
+     "#include <metal_raytracing>\n"
+     "using namespace metal;\n"
+     "using namespace raytracing;\n"
+     "struct RP { float4 rows[3], cam; float2 hsize, full; float p00, p11, strength, fresnel, wet, max_dist;\n"
+     "            uint chars, albedo, scale, pad0; float frame, pad1; };\n"
+     "struct GF { float4 nd, ts, refl; int w, h; uint offset, flags, lit, pad0, pad1, pad2; };\n"  // lm_bake.m's
+     "struct TD { float2 l0, l1, l2, pad; float4 n; };\n"
+     "struct TT { float2 uv[3]; uint tex; float scale; };\n"  // bl_trace tri_tex
+     "static float3 to_world(constant RP &a, float3 v) { return v.x * a.rows[0].xyz + v.y * a.rows[1].xyz + v.z * a.rows[2].xyz; }\n"
+     "static float3 to_view(constant RP &a, float3 w) { return float3(dot(a.rows[0].xyz, w), dot(a.rows[1].xyz, w), dot(a.rows[2].xyz, w)); }\n"
+     // As ssr_source's: view-space positions from the half-resolution view depth, the
+     // normal from neighbouring depths, the surface facing's roughness.
+     "static float3 vpos(constant RP &a, texture2d<float> zt, int2 p) {\n"
+     "    p = clamp(p, int2(0), int2(a.hsize) - 1);\n"
+     "    float w = zt.read(uint2(p)).x;\n"
+     "    if (w <= 0.0) w = 1e6;\n"
+     "    float2 ndc = float2((float(p.x) + 0.5) * 2.0 / a.hsize.x - 1.0, 1.0 - (float(p.y) + 0.5) * 2.0 / a.hsize.y);\n"
+     "    return float3(ndc.x * w / a.p00, ndc.y * w / a.p11, w); }\n"
+     "static float3 vnormal(constant RP &a, texture2d<float> zt, int2 p, float3 P) {\n"
+     "    float3 l = vpos(a, zt, p - int2(1, 0)), r = vpos(a, zt, p + int2(1, 0));\n"
+     "    float3 u = vpos(a, zt, p - int2(0, 1)), b = vpos(a, zt, p + int2(0, 1));\n"
+     "    float3 dx = abs(r.z - P.z) < abs(P.z - l.z) ? r - P : P - l;\n"
+     "    float3 dy = abs(b.z - P.z) < abs(P.z - u.z) ? b - P : P - u;\n"
+     "    float3 N = normalize(cross(dx, dy));\n"
+     "    return dot(N, P) > 0.0 ? -N : N; }\n"
+     "static float2 project(constant RP &a, float3 q) {\n"
+     "    return float2((q.x * a.p00 / q.z + 1.0) * 0.5 * a.hsize.x, (1.0 - q.y * a.p11 / q.z) * 0.5 * a.hsize.y); }\n"
+     "static float surf_class(float w) { return floor((w + 1.5) / 3.0); }\n"
+     "static float surf_rough(float w) {\n"
+     "    float r = w - 3.0 * surf_class(w); return r < -0.5 ? -1.0 : floor(r * 16.0 + 1e-3) / 15.0; }\n"
+     SSR_RAY_SOURCE
+     "static float3 lux_rgb9e5(uint v) {\n"
+     "    return float3(float(v & 511u), float((v >> 9) & 511u), float((v >> 18) & 511u)) * exp2(float(v >> 27) - 24.0); }\n"
+     // The bake's light where a ray meets a face, between its four nearest luxels (as bake_bounce).
+     "static float3 luxel_light(device const uint *light, GF g, TD td, float2 b, uint scale) {\n"
+     "    float2 l = td.l0 * (1.0 - b.x - b.y) + td.l1 * b.x + td.l2 * b.y;\n"
+     "    float u = clamp((l.x + 0.5) * float(scale) - 0.5, 0.0, float(g.w - 1));\n"
+     "    float v = clamp((l.y + 0.5) * float(scale) - 0.5, 0.0, float(g.h - 1));\n"
+     "    int u0 = min(int(u), g.w - 1), v0 = min(int(v), g.h - 1), u1 = min(u0 + 1, g.w - 1), v1 = min(v0 + 1, g.h - 1);\n"
+     "    float fu = u - float(u0), fv = v - float(v0);\n"
+     "    uint o = g.offset;\n"
+     "    return mix(mix(lux_rgb9e5(light[o + uint(v0 * g.w + u0)]), lux_rgb9e5(light[o + uint(v0 * g.w + u1)]), fu),\n"
+     "               mix(lux_rgb9e5(light[o + uint(v1 * g.w + u0)]), lux_rgb9e5(light[o + uint(v1 * g.w + u1)]), fu), fv); }\n"
+     // ssr_trace's outputs: c the reflected colour times the confidence and the confidence
+     // (-1: not reflective); aux how far the ray went (half-resolution pixels, for the
+     // filter's blur; 1e4 no hit), the Fresnel factor, its length in world units, the roughness.
+     "kernel void rtr_trace(texture2d<float> zt [[texture(0)]], texture2d<float> info [[texture(1)]],\n"
+     "                      texture2d<float> pic [[texture(2)]], texture2d<float> surf [[texture(3)]],\n"
+     "                      texture2d<float> wetn [[texture(4)]], texture2d<float> wetm [[texture(5)]],\n"
+     "                      texture2d<float> alb [[texture(6)]], texture2d_array<float> wt [[texture(7)]],\n"
+     "                      texture2d<float, access::write> oc [[texture(8)]], texture2d<float, access::write> oa [[texture(9)]],\n"
+     "                      primitive_acceleration_structure acc [[buffer(0)]], primitive_acceleration_structure cacc [[buffer(1)]],\n"
+     "                      device const uint *tri_face [[buffer(2)]], device const GF *faces [[buffer(3)]],\n"
+     "                      device const TD *tris [[buffer(4)]], device const TT *ttex [[buffer(5)]],\n"
+     "                      device const uint *light [[buffer(6)]], constant RP &a [[buffer(7)]],\n"
+     "                      uint2 p [[thread_position_in_grid]]) {\n"
+     "    if (p.x >= uint(a.hsize.x) || p.y >= uint(a.hsize.y)) return;\n"
+     "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
+     "    float4 c = float4(0.0, 0.0, 0.0, -1.0), ax = float4(1e4, 1.0, 0.0, -1.0);\n"
+     "    float2 uv = (float2(p) + 0.5) / a.hsize;\n"
+     "    float4 wn = 0.0;\n"
+     "    bool wet = false;\n"
+     "    if (a.wet > 0.0) wn = wetn.read(p), wet = wetm.read(p).x > 0.01;\n"
+     "    if (zt.read(p).x <= 0.0 || (!wet && (a.strength <= 0.0 || info.sample(s, uv).w < 0.004))) {\n"
+     "        oc.write(c, p), oa.write(ax, p);\n"
+     "        return;\n"
+     "    }\n"
+     "    float3 P = vpos(a, zt, int2(p)), G = vnormal(a, zt, int2(p), P), N = G, D = normalize(P);\n"
+     "    float4 sf = surf.read(uint2(uv * float2(surf.get_width(), surf.get_height())));\n"
+     "    if (wet) N = normalize(wn.xyz), ax.w = wn.w;\n"
+     "    else if (dot(sf.xyz, sf.xyz) > 0.5) N = sf.xyz, ax.w = surf_rough(sf.w);\n"
+     "    c.w = 0.0, ax.y = 1.0 + a.fresnel * pow(1.0 - saturate(dot(-D, N)), 5.0);\n"
+     "    float3 R = ray_dir(D, N, G, ax.w, float2(p) + 0.5, a.frame);\n"
+     "    float3 Rw = normalize(to_world(a, R)), o = a.cam.xyz + to_world(a, P) + to_world(a, G) * (0.5 + 0.002 * P.z);\n"
+     "    intersector<triangle_data> it;\n"
+     "    it.assume_geometry_type(geometry_type::triangle);\n"
+     "    auto h = it.intersect(ray(o, Rw, 0.0, a.max_dist), acc);\n"
+     "    float t = h.type == intersection_type::none ? a.max_dist : h.distance;\n"
+     "    bool ch = false;\n"
+     "    if (a.chars) {\n"
+     "        auto hc = it.intersect(ray(o, Rw, 0.0, t), cacc);\n"
+     "        if (hc.type != intersection_type::none) ch = true, t = hc.distance;\n"
+     "    }\n"
+     "    GF g;\n"
+     "    TD td;\n"
+     "    if (!ch) {\n"
+     "        if (h.type == intersection_type::none) { oc.write(c, p), oa.write(ax, p); return; }\n"
+     "        g = faces[tri_face[h.primitive_id]], td = tris[h.primitive_id];\n"
+     // the sky, or the back of a face (inside a wall)
+     "        if ((g.flags & 4u) || (g.lit != 2u && dot(Rw, td.n.xyz) > 0.0)) { oc.write(c, p), oa.write(ax, p); return; }\n"
+     "    }\n"
+     "    float3 H = o + Rw * t, Hv = to_view(a, H - a.cam.xyz), col = 0.0;\n"
+     "    bool seen = false;\n"
+     "    if (Hv.z > 1.0) {\n"
+     "        float2 q = project(a, Hv);\n"
+     "        if (all(q >= 0.5) && all(q < a.hsize - 0.5)) {\n"
+     "            float sz = zt.read(uint2(q)).x;\n"
+     "            if (sz > 0.0 && abs(sz - Hv.z) < 1.0 + 0.01 * Hv.z) col = pic.sample(s, q / a.hsize).rgb, seen = true;\n"
+     "        }\n"
+     "    }\n"
+     "    if (!seen) {\n"
+     // The light where the ray starts, for what has none of its own: the picture over the
+     // surface's colour there (by brightness).
+     "        float Lh = 0.3;\n"
+     "        if (a.albedo) {\n"
+     "            const float3 Y = float3(0.2126, 0.7152, 0.0722);\n"
+     "            float4 ab = alb.sample(s, uv);\n"
+     "            float pb = dot(pow(max(pic.sample(s, uv).rgb, 0.0), 2.2), Y), aa = dot(pow(max(ab.rgb, 0.0), 2.2), Y);\n"
+     "            if (ab.a > 0.0) Lh = min(pb / max(aa, 0.05), 4.0);\n"
+     "        }\n"
+     "        float3 L;\n"
+     "        if (ch) L = 0.12 * Lh;\n"
+     "        else if (g.lit == 2u) L = float3(td.l0, td.l1.x) * Lh;\n"  // a prop
+     "        else {\n"
+     "            float3 A = g.refl.xyz;\n"
+     "            TT tt = ttex[h.primitive_id];\n"
+     "            float2 b = h.triangle_barycentric_coord;\n"
+     "            if (tt.tex < wt.get_array_size()) {\n"
+     "                constexpr sampler ws(filter::linear, mip_filter::linear, address::repeat);\n"
+     "                float2 tc = tt.uv[0] * (1.0 - b.x - b.y) + tt.uv[1] * b.x + tt.uv[2] * b.y;\n"
+     "                float foot = (P.z + t) * 2.0 / (a.p00 * a.hsize.x);\n"  // the ray's width there
+     "                A = pow(wt.sample(ws, tc, tt.tex, level(log2(max(foot * tt.scale, 1.0)))).rgb, 2.2);\n"
+     "            }\n"
+     "            L = A * (g.lit == 1u ? luxel_light(light, g, td, b, a.scale) : float3(1.0));\n"  // unlit: as it is
+     "        }\n"
+     "        col = pow(max(L, 0.0), 1.0 / 2.2);\n"
+     "    }\n"
+     "    ax.x = t * 0.5 * a.hsize.y * a.p11 / (P.z + t), ax.z = t;\n"
+     "    oc.write(float4(col, 1.0), p), oa.write(ax, p); }\n";
+
+static int rtr_wanted(void)
+{
+    effect_settings();
+    return env_rtrefl;
+}
+
+int bl_render_traces_reflections(void) { return rtr_wanted(); }
+
+// The open map's trace for this frame's reflections, or NULL (not wanted, or the map has
+// none ready; one is asked for where its bake has none yet).
+static const struct bl_trace *rtr_trace_now(void)
+{
+    if (!rtr_wanted()) return NULL;
+    const struct bl_rebake *rb = bl_rebake_get(1, 1);
+    if (rb && rb->bake && !rb->trace) bl_rebake_want_trace();
+    const struct bl_trace *tr = rb ? rb->trace : NULL;
+    return tr && tr->light && tr->tri_tex && tr->world_textures ? tr : NULL;
+}
+
+// From post_run, in ssr_trace's place: the reflections into `out` and `aux` (half
+// resolution) from the half-resolution view depth z, the world view `color`'s reflection
+// info, facing and colours, and its copy post_base.
+static void rtr_run(const struct bl_trace *tr, id<MTLTexture> out, id<MTLTexture> aux, id<MTLTexture> z,
+                    id<MTLTexture> color, const struct ssr_params *sp)
+{
+    static id<MTLLibrary> lib;
+    static id<MTLComputePipelineState> k;
+    if (!lib) {
+        NSError *error = nil;
+        lib = [mtl newLibraryWithSource:rtr_source options:nil error:&error];
+        if (!lib) bl_fatal("traced reflections shader: %s", error.localizedDescription.UTF8String);
+    }
+    kernel_of(lib, @"rtr_trace", &k);
+    id<MTLAccelerationStructure> chars = lamp_chars();
+    struct rtr_params a = {0};
+    view_lights();  // frame_cam
+    memcpy(a.rows, view_rows, sizeof a.rows);
+    memcpy(a.cam, frame_cam, 12);
+    memcpy(a.hsize, sp->half, sizeof a.hsize), memcpy(a.full, sp->full, sizeof a.full);
+    a.p00 = sp->p00, a.p11 = sp->p11, a.strength = sp->strength, a.fresnel = sp->fresnel, a.wet = sp->wet;
+    a.max_dist = RTR_REACH, a.chars = chars != nil, a.albedo = albedo_frame == frames, a.scale = (uint32_t)tr->scale;
+    a.frame = sp->frame;
+    BLCompute *e = stat_compute("rtr_trace");
+    [e setComputePipelineState:k];
+    [e setTexture:z atIndex:0];
+    [e setTexture:info_texture(color) atIndex:1];
+    [e setTexture:post_base atIndex:2];
+    [e setTexture:ssr_surface atIndex:3];
+    [e setTexture:sp->wet > 0 ? wet_normals : ssr_surface atIndex:4];
+    [e setTexture:sp->wet > 0 ? wet_amounts : ssr_surface atIndex:5];
+    [e setTexture:a.albedo ? albedo_texture(color) : post_base atIndex:6];
+    [e setTexture:tr->world_textures atIndex:7];
+    [e setTexture:out atIndex:8];
+    [e setTexture:aux atIndex:9];
+    [e setAccelerationStructure:tr->accel atIndex:0];
+    [e setAccelerationStructure:chars ? chars : tr->accel atIndex:1];
+    [e setBuffer:tr->tri_face offset:0 atIndex:2];
+    [e setBuffer:tr->faces offset:0 atIndex:3];
+    [e setBuffer:tr->tris offset:0 atIndex:4];
+    [e setBuffer:tr->tri_tex offset:0 atIndex:5];
+    [e setBuffer:tr->light offset:0 atIndex:6];
+    [e setBytes:&a length:sizeof a atIndex:7];
+    [e dispatchThreadgroups:MTLSizeMake((out.width + 7) / 8, (out.height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [e endEncoding];
+    static int told;
+    if (!told) told = 1, fprintf(stderr, "[rtr] traced reflections: %lux%lu, characters %s\n", (unsigned long)out.width,
+                                 (unsigned long)out.height, chars ? "in" : "none yet");
+}
+
+// --- surface depth --------------------------------------------------------------------------
+//
+// BL_SURFACE_DEPTH (the Enhanced tab's "Surface Depth", default on): the surfaces with a
+// height map (variant surface 2) also write their facing from their slope (disp_texture), and
+// the outside corners of walls, steps and frames are rounded from it (bevel_run, below); the
+// walls' mortar and other low parts are darker in any light (env_ssdm_cavity). The bricks'
+// own depth is the parallax's (ps_pom).
+
+struct ssdm_params {
+    float size[2];
+    float p00, p11, alpha, beta;
+    float most, pad;
+};
+
+static int ssdm_on(void) { return env_ssdm && env_pbr && env_pom_depth > 0; }
+
+// --- rounded edges ---------------------------------------------------------------------------
+//
+// With the surface depth (BL_SURFACE_DEPTH), the outside corners of walls, steps, window
+// frames and the like are rounded on the screen: the map's brushes meet at razor edges. Each
+// pixel of a surface with a facing (disp_texture: its facing from its slope) looks up to
+// BEVEL_R world units away (at most BEVEL_MOST pixels) in eight directions for the nearest
+// pixel of another face, one turned more than about 40 degrees from its own, that joins it
+// (no gap in depth between them) and falls away behind its plane (an outside corner; inside
+// corners and things in front of others are left as they are). Within that distance of the
+// edge its colour goes halfway towards the other face's colour, from as far across the edge
+// (both sides do it, so the step becomes a smooth turn), and nearest the edge it brightens a
+// little, as a rounded corner catches the light. It fades out where BEVEL_R is under two
+// pixels. Runs first in post_run, before any effect reads the picture.
+
+#define BEVEL_R 1.5f
+#define BEVEL_MOST 10.0f
+
+static NSString *const bevel_source =
+    @"#include <metal_stdlib>\n"
+     "using namespace metal;\n"
+     "struct SP { float2 size; float p00, p11, alpha, beta, most, reach; };\n"
+     "struct V { float4 pos [[position]]; };\n"
+     "vertex V bevel_vs(uint id [[vertex_id]]) {\n"
+     "    V v; float2 t = float2((id << 1) & 2, id & 2); v.pos = float4(t * 2.0 - 1.0, 0.0, 1.0); return v; }\n"
+     "static float3 at(constant SP &a, float2 px, float z) {\n"
+     "    return float3((px.x * 2.0 / a.size.x - 1.0) * z / a.p00, (1.0 - px.y * 2.0 / a.size.y) * z / a.p11, z); }\n"
+     "static bool inside(constant SP &a, int2 p) { return p.x >= 0 && p.y >= 0 && p.x < int(a.size.x) && p.y < int(a.size.y); }\n"
+     "fragment float4 bevel_main(V in [[stage_in]], texture2d<float> col [[texture(0)]], depth2d<float> dt [[texture(1)]],\n"
+     "                           texture2d<float> dp [[texture(2)]], constant SP &a [[buffer(0)]]) {\n"
+     "    int2 q = int2(in.pos.xy);\n"
+     "    float4 s = dp.read(uint2(q));\n"
+     "    float d = dt.read(uint2(q));\n"
+     "    if (dot(s.xyz, s.xyz) < 0.25 || d >= 0.99999 || d <= 0.0) discard_fragment();\n"
+     "    float z = a.beta / (d - a.alpha);\n"
+     "    float pw = z / (a.p00 * 0.5 * a.size.x);\n"  // world units across a pixel
+     "    float rp = min(a.most / pw, a.reach);\n"
+     "    if (!(z > 0.0) || rp < 1.0) discard_fragment();\n"
+     "    float3 N = normalize(s.xyz), P = at(a, float2(q) + 0.5, z);\n"
+     "    const float2 dirs[8] = { float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),\n"
+     "                             float2(0.7071, 0.7071), float2(-0.7071, 0.7071), float2(0.7071, -0.7071), float2(-0.7071, -0.7071) };\n"
+     "    float best = rp; float2 bd = 0.0; float3 bn = 0.0; int2 bq = q;\n"
+     "    int n = int(ceil(rp));\n"
+     "    for (int i = 0; i < 8; i++)\n"
+     "        for (int k = 1; k <= n; k++) {\n"
+     "            int2 r = q + int2(round(dirs[i] * float(k)));\n"
+     "            if (!inside(a, r)) break;\n"
+     "            float4 t = dp.read(uint2(r));\n"
+     "            if (dot(t.xyz, t.xyz) < 0.25) break;\n"
+     "            float3 Nt = normalize(t.xyz);\n"
+     "            if (dot(Nt, N) > 0.77) continue;\n"
+     "            float dr = dt.read(uint2(r));\n"
+     "            if (dr >= 0.99999 || dr <= 0.0) break;\n"
+     "            float3 Q = at(a, float2(r) + 0.5, a.beta / (dr - a.alpha));\n"
+     "            float kk = length(float2(r - q));\n"
+     "            if (distance(Q, P) > (2.5 * kk + 1.0) * pw || dot(Q - P, N) > -0.05 * pw) break;\n"
+     "            if (kk - 0.5 < best) best = kk - 0.5, bd = dirs[i], bn = Nt, bq = r;\n"
+     "            break;\n"
+     "        }\n"
+     "    if (best >= rp) discard_fragment();\n"
+     // The other face's colour from as far across the edge, else the first pixel over it.
+     "    int2 m = int2(floor(float2(q) + 0.5 + bd * (2.0 * best + 1.0)));\n"
+     "    if (!inside(a, m) || dot(normalize(dp.read(uint2(m)).xyz + 1e-6), bn) < 0.95) m = bq;\n"
+     "    float u = 1.0 - best / rp, fade = saturate(rp - 1.0);\n"
+     "    float4 c = col.read(uint2(q));\n"
+     "    float3 o = mix(c.rgb, col.read(uint2(m)).rgb, 0.5 * u * u * (3.0 - 2.0 * u) * fade);\n"
+     "    o *= 1.0 + 0.18 * u * u * u * fade;\n"
+     "    return float4(o, c.a);\n"
+     "}\n";
+
+static id<MTLLibrary> bevel_library(void)
+{
+    static id<MTLLibrary> lib;
+    if (!lib) {
+        NSError *error = nil;
+        lib = [mtl newLibraryWithSource:bevel_source options:nil error:&error];
+        if (!lib) bl_fatal("rounded edges shader: %s", error.localizedDescription.UTF8String);
+    }
+    return lib;
+}
+
+// From post_run, with the world view drawn: the outside corners rounded (see above).
+static void bevel_run(id<MTLTexture> color, id<MTLTexture> depth)
+{
+    NSUInteger w = color.width, h = color.height;
+    id<MTLTexture> disp = disp_texture(color);
+    if (disp.width != w || disp.height != h) return;
+    static id<MTLTexture> copy;
+    if (!copy || copy.width != w || copy.height != h || copy.pixelFormat != color.pixelFormat) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:color.pixelFormat width:w
+                                                                                     height:h mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModePrivate;
+        copy = [mtl newTextureWithDescriptor:td];
+    }
+    struct ssdm_params a = {{(float)w, (float)h}, view_proj.p00, view_proj.p11, view_proj.alpha, view_proj.beta,
+                            BEVEL_R, BEVEL_MOST};
+    BLCompute *c = stat_compute("bevel");
+    [c copyFromTexture:color toTexture:copy];
+    [c endEncoding];
+    static id<MTLRenderPipelineState> p;
+    static MTLPixelFormat pf;
+    if (!p || pf != color.pixelFormat) {
+        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+        pd.vertexFunction = [bevel_library() newFunctionWithName:@"bevel_vs"];
+        pd.fragmentFunction = [bevel_library() newFunctionWithName:@"bevel_main"];
+        pd.colorAttachments[0].pixelFormat = pf = color.pixelFormat;
+        NSError *error = nil;
+        p = [mtl newRenderPipelineStateWithDescriptor:pd error:&error];
+        if (!p) bl_fatal("rounded edges pipeline: %s", error.localizedDescription.UTF8String);
+    }
+    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+    rp.colorAttachments[0].texture = color;
+    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    BLRender *e = stat_render(rp, "bevel");
+    [e setRenderPipelineState:p];
+    [e setCullMode:MTLCullModeNone];
+    [e setViewport:(MTLViewport){0, 0, w, h, 0, 1}];
+    [e setScissorRect:(MTLScissorRect){0, 0, w, h}];
+    [e setFragmentTexture:copy atIndex:0];
+    [e setFragmentTexture:depth atIndex:1];
+    [e setFragmentTexture:disp atIndex:2];
+    [e setFragmentBytes:&a length:sizeof a atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e endEncoding];
+}
+
 // --- the world view's end ----------------------------------------------------------------
+
+// BL_UE_LINK=1 (or a port): the camera, each frame the world is drawn, for the Unreal Engine
+// version (unreal/README.md), which draws the same view: one UDP packet to 127.0.0.1 (port
+// 47800 unless given): "BLUE", the frame number, then 14 floats: the camera's position and
+// its right, up and forward axes, in the game's world units and axes, then the projection's
+// p00 and p11 (1 / tan of half the field of view, across and up). Nothing is waited for.
+// With BL_UE_PLAY=1 the same packet also goes to port 47802, Unreal's window played in
+// (unreal/Plugins/BloodlinesLink), while the editor keeps 47800.
+static int ue_play(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("BL_UE_PLAY") && strcmp(getenv("BL_UE_PLAY"), "0");
+    return on;
+}
+
+static void ue_link_send(void)
+{
+    static int sock = -2;
+    static struct sockaddr_in to;
+    if (sock == -2) {
+        const char *e = getenv("BL_UE_LINK");
+        sock = -1;
+        if (e && strcmp(e, "0")) {
+            sock = socket(AF_INET, SOCK_DGRAM, 0);
+            memset(&to, 0, sizeof to);
+            to.sin_family = AF_INET, to.sin_port = htons(atoi(e) > 1 ? atoi(e) : 47800);
+            to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (sock >= 0) fprintf(stderr, "[ue] camera sent to 127.0.0.1:%d\n", ntohs(to.sin_port));
+        }
+    }
+    if (sock < 0) return;
+    struct { char magic[4]; uint32_t frame; float cam[3], rows[3][3], p00, p11; } m;
+    memcpy(m.magic, "BLUE", 4), m.frame = (uint32_t)frames;
+    for (int k = 0; k < 3; k++) {
+        m.cam[k] = -(view_rows[0][k] * view_rows[0][3] + view_rows[1][k] * view_rows[1][3] + view_rows[2][k] * view_rows[2][3]);
+        for (int r = 0; r < 3; r++) m.rows[r][k] = view_rows[r][k];
+    }
+    m.p00 = view_proj.p00, m.p11 = view_proj.p11;
+    sendto(sock, &m, sizeof m, MSG_DONTWAIT, (const struct sockaddr *)&to, sizeof to);
+    if (ue_play() && to.sin_port != htons(47802)) {
+        struct sockaddr_in play = to;
+        play.sin_port = htons(47802);
+        sendto(sock, &m, sizeof m, MSG_DONTWAIT, (const struct sockaddr *)&play, sizeof play);
+    }
+}
+
+// BL_UE_PLAY=1: what the game draws over the world (its HUD, menus, loading screens, the
+// compass) for Unreal's window, which draws the world itself. The world view's picture is
+// cleared to transparent black as it ends (post_run), so the back buffer then holds only
+// what is drawn over it. Each frame it is copied to one of UE_HUD_RING shared buffers; the
+// newest copy the GPU has finished (ue_hud_done) goes to the shared memory "/bl_ue_hud":
+// a 64-byte header (struct ue_hud) then the pixels, BGRA, top row first. seq is odd while
+// the pixels are being written. The header also says where the game's cursor is and whether
+// it shows, and whether the game holds the mouse.
+#define UE_HUD_RING 4
+#define UE_HUD_MAX (3840u * 2160u * 4u)
+struct ue_hud {
+    char magic[4];  // "BLHD"
+    volatile uint32_t seq;
+    uint32_t width, height, frame, cursor_shown, mouse_held;
+    int32_t cursor_x, cursor_y;
+    uint32_t pad[7];
+};
+static id<MTLBuffer> ue_hud_ring[UE_HUD_RING];
+static unsigned long ue_hud_ring_frame[UE_HUD_RING];
+static NSUInteger ue_hud_ring_w[UE_HUD_RING], ue_hud_ring_h[UE_HUD_RING];
+static id<MTLSharedEvent> ue_hud_event;  // signalled with each frame's number once it is done
+int bl_window_cursor_hidden(void);
+void bl_window_get_cursor(uint32_t h, int32_t *x, int32_t *y);
+
+static void ue_hud_send(id<MTLTexture> back)
+{
+    static struct ue_hud *shm;
+    static unsigned long published;
+    if (!ue_play() || !back) return;
+    if (!shm) {
+        shm_unlink("/bl_ue_hud");
+        int fd = shm_open("/bl_ue_hud", O_CREAT | O_RDWR, 0600);
+        if (fd < 0 || ftruncate(fd, sizeof *shm + UE_HUD_MAX) != 0) {
+            fprintf(stderr, "[ue] hud: no shared memory (%s)\n", strerror(errno));
+            if (fd >= 0) close(fd);
+            return;
+        }
+        void *p = mmap(NULL, sizeof *shm + UE_HUD_MAX, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (p == MAP_FAILED) return;
+        shm = p;
+        memcpy(shm->magic, "BLHD", 4);
+        ue_hud_event = [mtl newSharedEvent];
+        fprintf(stderr, "[ue] hud: shared memory /bl_ue_hud\n");
+    }
+    // The newest finished copy, once.
+    uint64_t done = ue_hud_event.signaledValue;
+    int best = -1;
+    for (int i = 0; i < UE_HUD_RING; i++)
+        if (ue_hud_ring[i] && ue_hud_ring_frame[i] <= done && ue_hud_ring_frame[i] > published &&
+            (best < 0 || ue_hud_ring_frame[i] > ue_hud_ring_frame[best]))
+            best = i;
+    __atomic_fetch_add(&shm->seq, 1, __ATOMIC_ACQ_REL);  // odd: being written; nothing below moves above it
+    if (best >= 0) {
+        memcpy((uint8_t *)(shm + 1), ue_hud_ring[best].contents, ue_hud_ring_w[best] * ue_hud_ring_h[best] * 4);
+        shm->width = (uint32_t)ue_hud_ring_w[best], shm->height = (uint32_t)ue_hud_ring_h[best];
+        shm->frame = (uint32_t)ue_hud_ring_frame[best];
+        published = ue_hud_ring_frame[best];
+    }
+    shm->cursor_shown = !bl_window_cursor_hidden() && !bl_input_mouse_exclusive();
+    shm->mouse_held = bl_input_mouse_exclusive();
+    bl_window_get_cursor(game_window, &shm->cursor_x, &shm->cursor_y);
+    __atomic_fetch_add(&shm->seq, 1, __ATOMIC_ACQ_REL);  // even again: everything above is written
+    // This frame's copy, into the oldest slot the GPU has finished with.
+    if ((NSUInteger)back.width * back.height * 4 > UE_HUD_MAX) return;
+    int slot = -1;
+    for (int i = 0; i < UE_HUD_RING; i++)
+        if (!ue_hud_ring[i] || ue_hud_ring_frame[i] <= done)
+            if (slot < 0 || ue_hud_ring_frame[i] < ue_hud_ring_frame[slot]) slot = i;
+    if (slot < 0) return;  // all four still on the GPU: this frame's is skipped
+    // (the 16-bit back buffer converted into one kept texture: its alpha is whole)
+    static id<MTLTexture> conv;
+    id<MTLTexture> t = back;
+    if (back.pixelFormat != MTLPixelFormatBGRA8Unorm) {
+        if (!conv || conv.width != back.width || conv.height != back.height) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                         width:back.width
+                                                                                        height:back.height
+                                                                                     mipmapped:NO];
+            td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            td.storageMode = MTLStorageModePrivate;
+            conv = [mtl newTextureWithDescriptor:td];
+        }
+        uint32_t r[4] = {0, 0, (uint32_t)back.width, (uint32_t)back.height};
+        stretch_draw(back, r, conv, r, 0);
+        t = conv;
+    }
+    if (!ue_hud_ring[slot])
+        ue_hud_ring[slot] = [mtl newBufferWithLength:UE_HUD_MAX options:MTLResourceStorageModeShared];
+    mtl4_track(ue_hud_ring[slot]);
+    BLCompute *blit = stat_compute(__func__);
+    [blit copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(t.width, t.height, 1) toBuffer:ue_hud_ring[slot] destinationOffset:0
+      destinationBytesPerRow:t.width * 4 destinationBytesPerImage:t.width * 4 * t.height];
+    [blit endEncoding];
+    ue_hud_ring_frame[slot] = frames, ue_hud_ring_w[slot] = t.width, ue_hud_ring_h[slot] = t.height;
+}
+
+// After the frame's commit: its copy is done when the GPU gets here.
+static void ue_hud_committed(void)
+{
+    if (ue_hud_event) [queue signalEvent:ue_hud_event value:frames];
+}
 
 // What the game's next pass on the back buffer draws first: post_apply (its copy of the
 // world view and reflections), then the occlusion multiplied in (ao_apply).
 static struct ao_params ao_result_params;
+#define AO_PEOPLE 0.3f  // the share of the occlusion people take (ao_apply)
 static struct ssr_params post_params;
 
 static void hair_run(id<MTLTexture> color, id<MTLTexture> depth);
 static void post_run(struct d3d_state *s)
 {
     view_state = 2;
+    ue_link_send();
+    if (ue_play() && s->back_buffer) {  // Unreal draws the world: only what goes over it is kept
+        end_pass();
+        if (clear_color_target && clear_color_target != s->back_buffer) flush_clear_of(clear_color_target);
+        clear_color_target = s->back_buffer, clear_color = MTLClearColorMake(0, 0, 0, 0);
+        return;
+    }
+    if (env_gi) glow_names_update();
     LOG_ONCE("[metal] world view: depth %g + %g / w, scales %g %g\n", view_proj.alpha, view_proj.beta, view_proj.p00,
              view_proj.p11);
     struct obj *bb = s->back_buffer, *ds = s->depth_stencil;
@@ -7932,6 +10926,8 @@ static void post_run(struct d3d_state *s)
     id<MTLTexture> color = target_texture(bb);
     id<MTLTexture> depth = target_texture(ds);
     if (depth.width != color.width || depth.height != color.height) return;
+    planar_run(bb, color);  // planar test
+    if (ssdm_on() && disp_frame == frames) bevel_run(color, depth);
     dof_step();
     hair_run(color, depth);
     id<MTLTexture> window = target_full(bb);  // the size the scaler brings it to (None: its own)
@@ -7941,43 +10937,54 @@ static void post_run(struct d3d_state *s)
     mblur_step();
     NSUInteger hw = (color.width + 1) / 2, hh = (color.height + 1) / 2;
     int wet = wet_on() && info_frame == frames;
-    int reflect = (env_ssr || wet) && info_frame == frames, skin = env_sss && info_frame == frames;
+    int reflect = (ssr_on() || wet) && info_frame == frames, skin = env_sss && info_frame == frames;
     int contact = contact_on() && info_frame == frames;
     // The object shadows' views serve them and the haze's beams.
-    int views = (pshadow_on() || env_fog) && pshadow_ready(), pshadow = pshadow_on() && views;
+    int lamps = lamps_now() && surface_frame == frames && albedo_frame == frames;
+    int views = ((pshadow_on() && !lamps) || env_fog) && pshadow_ready(), pshadow = pshadow_on() && views && !lamps;
     mist_frame = mist_prepare();
     int haze = env_fog || mist_frame;
     fog_views = nil;
     id<MTLTexture> z = ao_texture(0, MTLPixelFormatR32Float, hw, hh);
     struct ao_params a = {{(float)color.width, (float)color.height}, {(float)hw, (float)hh}, view_proj.alpha,
-                          view_proj.beta, view_proj.p00, view_proj.p11, env_ao_radius,
-                          1 / (env_ao_radius * env_ao_radius), 0.2f * (float)hh, env_ao_strength, env_ao_thickness, 3.3f,
+                          view_proj.beta, view_proj.p00, view_proj.p11, 32, 1.0f / (32 * 32), 0.2f * (float)hh, env_ao_strength, env_ao_thickness, 3.3f,
                           taa_pending ? (float)(frames % 64) : 0, 1, taa_pending ? 2.0f : 3.0f, env_ao_power};
-    int ssil = env_ssil && albedo_frame == frames;
-    if (env_ao || reflect || haze || skin || contact || ssil || pshadow) ao_pass(0, z, depth, nil, &a);
+    // The occlusion's own: still pattern, all 3 slices, its own reach (BL_AO_RADIUS; the
+    // others, the bounced light's occlusion and the depth copies keep 32).
+    struct ao_params ao_a = a;
+    ao_a.frame = 0, ao_a.slices = 3, ao_a.radius = env_ao_radius, ao_a.inv_radius2 = 1 / (env_ao_radius * env_ao_radius);
+    int ssil = env_ssil && albedo_frame == frames, gi = env_gi && albedo_frame == frames;
+    if (env_ao || reflect || haze || skin || contact || ssil || gi || pshadow) ao_pass(0, z, depth, nil, &a);
     if (views && !pshadow_prepare(&a)) pshadow = 0;
     int bloom = env_bloom && (long)frames >= env_bloom_at, eye = env_exposure && (long)frames >= env_bloom_at;
     int glare = env_glare && (long)frames >= env_bloom_at;
-    int post = reflect || env_tonemap || env_hdr || haze || skin || bloom || eye || ssil || glare;
+    int rc = rc_on() && surface_frame == frames && albedo_frame == frames;
+    int post = reflect || env_tonemap || env_hdr || haze || skin || bloom || eye || ssil || gi || glare || rc || lamps;
     if (post) {
         post_base = ao_texture(3, color.pixelFormat, color.width, color.height);
         BLCompute *blit = stat_compute(__func__);
         [blit copyFromTexture:color toTexture:post_base];
         [blit endEncoding];
+        if (lamps) lamps_run(post_base, color, depth);
+        if (rc) rc_run(color, depth, z);
     }
     // The traces side by side (post_traces): the occlusion, with the bounced light gathered
     // along the same steps; the contact shadows; the haze. None reads another's result, so
     // one compute encoder runs them with no barrier between; their filters follow.
     id<MTLTexture> raw = ao_texture(1, MTLPixelFormatR16Float, hw, hh), il = nil, il_edges = nil, picture = nil;
     if (ssil) {
-        picture = ssil_picture(post_base, depth, albedo_texture(color), &a);
+        picture = ssil_picture(post_base, depth, z, albedo_texture(color), &a);
         il = ssil_texture(2, MTLPixelFormatRGBA16Float, hw, hh, 0), il_edges = ssil_texture(4, MTLPixelFormatR8Unorm, hw, hh, 0);
     }
     int fog = 0;
-    if (env_ao || ssil || contact || haze || pshadow) {
-        if (env_ao || ssil) ao_depth_copies(z, &a);
+    if (env_ao || ssil || gi || contact || haze || pshadow) {
+        if (env_ao || ssil || gi) ao_depth_copies(z, &a);
         BLCompute *traces = stat_compute("post_traces");
-        if (env_ao || ssil) ao_occlusion(traces, raw, z, &a, picture, il, il_edges);
+        // The bounced light's gather also yields an occlusion, from its turning pattern;
+        // the occlusion applied is traced on its own with the still one (ao_a), so the
+        // bounced light is as it was. Without the occlusion its trace writes `raw` as before.
+        if (ssil) ao_occlusion(traces, env_ao ? ao_texture(21, MTLPixelFormatR16Float, hw, hh) : raw, z, &a, picture, il, il_edges);
+        if (env_ao) ao_occlusion(traces, raw, z, &ao_a, nil, nil, nil);
         if (contact) contact = contact_trace(traces, color, z, &a);
         if (pshadow) pshadow_trace(traces, z);
         if (haze) fog = fog_trace(traces, z, a.full);
@@ -7985,35 +10992,28 @@ static void post_run(struct d3d_state *s)
     }
     if (env_ao) {
         id<MTLTexture> soft = ao_texture(2, MTLPixelFormatRG32Float, hw, hh);
-        ao_pass(2, soft, raw, z, &a);
-        if (taa_pending) {
-            static unsigned long last;
-            static int which;
-            id<MTLTexture> prev = ao_texture(21 + which, MTLPixelFormatRG32Float, hw, hh);
-            id<MTLTexture> next = ao_texture(22 - which, MTLPixelFormatRG32Float, hw, hh);
-            if (last == frames - 1 && !taa_reset) ao_pass4(6, next, soft, prev, taa_mv, raw, &a);
-            else {
-                BLCompute *blit = stat_compute(__func__);
-                [blit copyFromTexture:soft toTexture:next];
-                [blit endEncoding];
-            }
-            soft = next, which ^= 1, last = frames;
-        }
-        id<MTLTexture> full = ao_texture(23, MTLPixelFormatR8Unorm, color.width, color.height);
-        ao_pass(7, full, soft, depth, &a);
-        ao_result = full, ao_result_params = a;
+        ao_pass(2, soft, raw, z, &ao_a);
+        // Two in turn: last frame's is kept for FSR 3's reactive mask (ao_react).
+        id<MTLTexture> full = ao_texture(frames & 1 ? 30 : 23, MTLPixelFormatR8Unorm, color.width, color.height);
+        ao_pass(7, full, soft, depth, &ao_a);
+        ao_result = full, ao_result_params = ao_a;
+        ao_result_params.people = info_frame == frames ? AO_PEOPLE : 1;
+        if (ao_now_frame != frames) ao_before = ao_now, ao_before_frame = ao_now_frame;
+        ao_now = full, ao_now_frame = frames, ao_now_params = ao_a;
     }
     if (contact) contact_run(z, depth, &a);
     if (pshadow) pshadow_run(z, depth, &a);
+    taa_fx[0] = env_ao ? ao_result : nil, taa_fx[1] = contact ? contact_result : nil;
+    taa_fx[2] = pshadow ? pshadow_result : nil, taa_fx[3] = taa_fx[4] = nil;
     if (!post) return;
     BLCompute *blit;
     struct ssr_params p = {{(float)color.width, (float)color.height}, {(float)hw, (float)hh}, view_proj.p00,
-                           view_proj.p11, reflect && env_ssr ? env_ssr_strength : 0, 2000,
+                           view_proj.p11, reflect && ssr_on() ? env_ssr_strength : 0, 2000,
                            (float)env_ssr_show, env_ssr_fresnel, env_ssr_blur, (float)env_tonemap, env_tonemap_expand,
                            0, 0, 0, 0, 0, 0, 0, env_hdr ? hdr_peak() : 1};
     post_ssr = post_aux = post_fog = post_skin = post_base;  // bound but unread without them
     wet_normals = wet_amounts = wet_glints = nil;
-    if (wet) p.wet = (float)wet_run(color, z, &a);
+    if (wet || (reflect && ssr_on())) p.wet = (float)wet_run(color, z, &a, wet);
     if (reflect) {
         id<MTLTexture> raw = ao_texture(4, MTLPixelFormatRGBA16Float, hw, hh);
         post_aux = ao_texture(6, SSR_AUX_FORMAT, hw, hh);
@@ -8027,37 +11027,48 @@ static void post_run(struct d3d_state *s)
             [none replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:zero bytesPerRow:sizeof zero];
         }
         ssr_surface = surface_frame == frames ? surface_texture(color) : none;
-        ssr_pass(0, raw, post_aux, z, info_texture(color), post_base, &p);
-        ssr_pass(1, post_ssr, nil, raw, z, post_aux, &p);
+        p.frame = taa_pending ? (float)(frames % 1024) : 0;
+        const struct bl_trace *rt = rtr_trace_now();
+        if (rt) rtr_run(rt, raw, post_aux, z, color, &p);
+        else {
+            ssr_hiz_build(z);
+            ssr_pass(0, raw, post_aux, z, info_texture(color), post_base, &p);
+        }
+        id<MTLTexture> traced = raw;
         if (taa_pending) {
-            // Blended over frames: each frame's trace starts from depth offset by the TAA
-            // jitter, so thin things (the bottles on a bar) are hit on some frames and not others.
+            // Blended over frames before the filter: each frame's rays leave in other
+            // directions of their lobes and from depth offset by the TAA jitter, so thin
+            // things (the bottles on a bar) are hit on some frames and not others.
             static unsigned long last;
             static int which;
             id<MTLTexture> prev = ao_texture(17 + which, MTLPixelFormatRGBA16Float, hw, hh);
             id<MTLTexture> next = ao_texture(18 - which, MTLPixelFormatRGBA16Float, hw, hh);
-            if (last == frames - 1 && !taa_reset) ssr_history_run(next, post_ssr, prev, taa_mv, z, post_aux, &p);
+            if (last == frames - 1 && !taa_reset) ssr_history_run(next, raw, prev, taa_mv, z, post_aux, &p);
             else {
                 blit = stat_compute(__func__);
-                [blit copyFromTexture:post_ssr toTexture:next];
+                [blit copyFromTexture:raw toTexture:next];
                 [blit endEncoding];
             }
-            post_ssr = next, which ^= 1, last = frames;
+            traced = next, which ^= 1, last = frames;
         }
+        ssr_pass(1, post_ssr, nil, traced, z, post_aux, &p);
+        post_ssr = planar_apply(post_ssr, post_aux, depth, info_texture(color));  // planar test
     }
-    if (fog) fog_run(z, &p);
+    if (fog) fog_run(z, depth, &p);
     if (skin) skin_run(color, z, hw, hh, &p);
     post_bounce = post_base;
     if (ssil) {
         post_bounce = ssil_run(il, il_edges, z, depth);
         p.ssil = env_ssil_strength, p.ssil_show = (float)env_ssil_show;
-        p.probes = gi_frame && info_frame == frames;
     }
+    post_gi = post_base;
+    if (gi) post_gi = gi_run(post_base, albedo_texture(color), z, depth), p.gi = env_gi_show ? 2 : 1, p.gi_ambient = env_gi_ambient;
     post_glow = post_base;
     if (bloom) post_glow = bloom_run(post_base), p.bloom = env_bloom_show ? 2 : env_bloom_strength;
     if (eye) exposure_run(post_base), p.exposure = env_exposure_show ? 2 : 1;
     post_glare = post_base;
     if (glare) post_glare = glare_run(post_base), p.glare = env_glare_strength;
+    taa_fx[3] = reflect ? post_ssr : nil, taa_fx[4] = ssil ? post_bounce : nil;
     post_params = p, post_result = 1;
 }
 
@@ -8073,7 +11084,7 @@ static void post_apply(BLRender *e, id<MTLTexture> color, int has_depth)
     [e setViewport:(MTLViewport){0, 0, color.width, color.height, 0, 1}];
     [e setScissorRect:(MTLScissorRect){0, 0, color.width, color.height}];
     [e setFragmentTexture:post_base atIndex:0];
-    [e setFragmentTexture:post_params.strength > 0 || post_params.skin > 0 || post_params.probes > 0 || post_params.wet > 0
+    [e setFragmentTexture:post_params.strength > 0 || post_params.skin > 0 || post_params.wet > 0
                               ? info_texture(color)
                                                                                                   : post_base
                     atIndex:1];
@@ -8083,11 +11094,14 @@ static void post_apply(BLRender *e, id<MTLTexture> color, int has_depth)
     [e setFragmentTexture:post_skin atIndex:5];
     [e setFragmentTexture:post_glow atIndex:6];
     [e setFragmentTexture:post_bounce atIndex:7];
-    [e setFragmentTexture:post_params.ssil > 0 || post_params.ssil_show > 0 ? albedo_texture(color) : post_base atIndex:8];
+    [e setFragmentTexture:post_params.ssil > 0 || post_params.ssil_show > 0 || post_params.gi > 0 ? albedo_texture(color)
+                                                                                                   : post_base
+                    atIndex:8];
     [e setFragmentTexture:post_params.wet > 0 ? wet_normals : post_base atIndex:9];
     [e setFragmentTexture:post_params.wet > 0 ? wet_amounts : post_base atIndex:10];
     [e setFragmentTexture:post_params.glare > 0 ? post_glare : post_base atIndex:11];
     [e setFragmentTexture:post_params.wet > 0 ? wet_glints : post_base atIndex:12];
+    [e setFragmentTexture:post_params.gi > 0 ? post_gi : post_base atIndex:13];
     [e setFragmentBytes:&post_params length:sizeof post_params atIndex:0];
     [e setFragmentBuffer:exposure_buffer() offset:0 atIndex:1];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -8106,6 +11120,7 @@ static void ao_apply(BLRender *e, id<MTLTexture> color, int has_depth)
     [e setViewport:(MTLViewport){0, 0, color.width, color.height, 0, 1}];
     [e setScissorRect:(MTLScissorRect){0, 0, color.width, color.height}];
     [e setFragmentTexture:ao_result atIndex:0];
+    [e setFragmentTexture:ao_result_params.people < 1 ? info_texture(color) : ao_result atIndex:1];
     [e setFragmentBytes:&ao_result_params length:sizeof ao_result_params atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     ao_result = nil;
@@ -8219,58 +11234,6 @@ static void log_draw(struct d3d_state *s, const char *what, uint32_t type, uint3
             t ? t->width : 0, t ? t->height : 0, t ? t->format : 0, s->rs[27], s->rs[7], s->rs[14]);
 }
 
-// --- light probes (global illumination) ---------------------------------------------
-//
-// The game lights a model from the ambient cube in c21..c26 (+x -x +y -y +z -z), made of
-// the lightmap under it, the same from every side, and the lights it does not pass
-// on their own. With BL_GI the cube is the light from around the model instead
-// (gi_probes.m: the map's surfaces and lights as seen from probes through the map, each
-// a small cube map rendered at load), at the game's mean brightness: each side takes the
-// colour and share of the light from that way. A model by a red wall turns red
-// on that side; one under a dark ceiling is darker on top.
-
-static void gi_frame_start(void)
-{
-    gi_frame = env_gi ? bl_gi_get(1) : NULL;
-}
-
-static float gi_lum(const float c[3]) { return 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]; }
-
-static void gi_light(struct d3d_state *s, BLShader *vs, float vc[256][4])
-{
-    (void)s;
-    // Models: shaders that read the cube, with the model's place (or its first bone's) in
-    // c48..c50's w.
-    if (!gi_frame || menu_frame || vs->ff_vertex || !(vs->info.const_read[0] & (1u << 21 | 1u << 23 | 1u << 25)))
-        return;
-    float p[3] = {vc[48][3], vc[49][3], vc[50][3]}, bounce[6][3], direct[6][3];
-    if (!bl_gi_sample(gi_frame, p, bounce, direct)) return;
-    // The probes' light from every side (the map's surfaces and its lights), at the
-    // game's own mean brightness: each side takes the colour and share of the light
-    // from that way.
-    float total[6][3], mean = 0, game = 0;
-    for (int a = 0; a < 6; a++) {
-        for (int c = 0; c < 3; c++) total[a][c] = bounce[a][c] + direct[a][c];
-        mean += gi_lum(total[a]) / 6, game += fmaxf(gi_lum(vc[21 + a]), 0) / 6;
-    }
-    if (mean < 1e-5f || game <= 0) return;
-    float old[6][3];
-    for (int a = 0; a < 6; a++)
-        for (int c = 0; c < 3; c++) {
-            old[a][c] = vc[21 + a][c];
-            float now = fminf(total[a][c] / mean, 4.0f) * game;
-            vc[21 + a][c] += env_gi_mix * (now - old[a][c]);
-        }
-    if (env_gi_log > 0) {
-        env_gi_log--;
-        fprintf(stderr, "[gi] at %.0f %.0f %.0f mean %.3f:", p[0], p[1], p[2], game);
-        for (int a = 0; a < 6; a++)
-            fprintf(stderr, " %.3f,%.3f,%.3f>%.3f,%.3f,%.3f", old[a][0], old[a][1], old[a][2], vc[21 + a][0], vc[21 + a][1],
-                    vc[21 + a][2]);
-        fprintf(stderr, "\n");
-    }
-}
-
 // Everything a draw needs except vertex and index data; returns 0 if it cannot draw.
 // Characters' detail normal maps (BL_DETAIL=0 off; BL_DETAIL_STRENGTH, default 1; the
 // shine they and their roughness maps give skin and cloth, BL_SHINE, default 4; light
@@ -8294,6 +11257,18 @@ struct hair_swap {
     uint32_t npts;            // strands: the points (vb's vertices); ib holds their segments, two each
     id<MTLBuffer> cap, col;   // strands: their points captured each frame (hair_capture)
     id<MTLBuffer> base_vb;    // strands: the game's vertices for the base, pulled in under them
+    id<MTLBuffer> own_ib;     // strands: the game's triangles drawn as the game draws them (her fringe)
+    uint32_t nown_idx;
+    // Their sway (hair_sim.inc hs_sway): the game's vertices copied (drawn from 0); the sway
+    // variant's [[buffer(24)]] (the swing's clip-space step, then each vertex's share of it,
+    // none at the roots); the spring's state.
+    id<MTLBuffer> own_vb, sway_buf, sway_st;
+    // Strands, for their physics (hair_sim.inc): the points in the model's space, the scalp's
+    // triangle centres (nscalp) in it, the simulation once made.
+    float *rest, *scalp;
+    uint32_t nscalp;
+    struct hsim *sim;
+    int sim_failed;
 };
 static struct hair_swap *hair_swap;  // the draw's, while d3d_render_draw draws it
 // The lightmap page the draw reads smoothly (lightmap_for), and the samplers (bit n) reading it.
@@ -8310,6 +11285,29 @@ static id<MTLTexture> lightmap_rebake_page(struct lightmap_page *p, int old);
 // blended pass, drawn in no order across thousands of layered cards, shows the dark
 // behind them as specks. Alpha to coverage alone gives their edges.
 static int hair_soft_on(void) { return env_hair_soft > 0 && !(hair_swap && hair_swap->vb); }
+// Character textures drawn exactly as the game draws them, by name (assets/drawn_as_game.txt).
+static int drawn_as_game(const char *name)
+{
+    static NSArray<NSString *> *names;
+    if (!names) {
+        char exe[PATH_MAX];
+        uint32_t size = sizeof exe;
+        if (_NSGetExecutablePath(exe, &size)) exe[0] = 0;
+        NSString *path = [[@(exe) stringByAppendingPathComponent:@"../../../assets/drawn_as_game.txt"] stringByStandardizingPath];
+        NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+        if (!text) bl_fatal("%s is missing (it comes with the source)", path.UTF8String);
+        NSMutableArray<NSString *> *list = [NSMutableArray new];
+        for (NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])
+            if (line.length && ![line hasPrefix:@"#"]) [list addObject:line];
+        names = list;
+    }
+    size_t n = name ? strlen(name) : 0;
+    for (NSString *s in names) {
+        size_t m = strlen(s.UTF8String);
+        if (n >= m && !strcasecmp(name + n - m, s.UTF8String)) return 1;
+    }
+    return 0;
+}
 static void detail_bind(BLRender *e)
 {
     // 0: depth and projection; 1: 1 / target size, bump strength, light count; 2 and 3:
@@ -8405,9 +11403,10 @@ static void hair_before_draw(struct d3d_state *s)
 // point's clip position and smooth normal and its colour as the game lights it
 // (hair_capture). After the world view (post_run), hair_run: each segment to the screen,
 // shone with the character lights (Kajiya-Kay, as ps_detail shines hair) and counted into
-// the 16x16 tiles it crosses; the counts summed to each tile's start in one list; the
-// segments written into it; then a group a tile, each thread a pixel, the tile's segments
-// read in batches of 256: the nearest 8 kept by depth, the rest blended behind them, each
+// the 8x8 tiles it crosses, leaving out tiles where it lies behind everything drawn (hidden
+// hair costs nothing); the counts summed to each tile's start in one list; the segments
+// written into it; then a group a tile, each thread a pixel, the tile's segments read in
+// batches of 64: the nearest 8 kept by depth, the rest blended behind them, each
 // faded where it meets what is drawn (the head) and darker at its roots. The result is
 // laid over the world view, its pixels marked as not skin for the passes after.
 static const char *const hair_source =
@@ -8426,11 +11425,11 @@ static const char *const hair_source =
     "static float2 hair_px(constant HP &h, float4 p) {\n"
     "    return h.vp.xy + float2(p.x / p.w * 0.5 + 0.5, 0.5 - p.y / p.w * 0.5) * h.vp.zw;\n"
     "}\n"
-    // Whether a segment (ends a, b, reach r) comes near a tile.
+    // Whether a segment (ends a, b, reach r) comes near a tile (8x8 pixels).
     "static bool hair_tile_hit(float2 a, float2 b, float r, uint tx, uint ty) {\n"
-    "    float2 c = float2(tx, ty) * 16.0 + 8.0, d = b - a;\n"
+    "    float2 c = float2(tx, ty) * 8.0 + 4.0, d = b - a;\n"
     "    float t = dot(d, d) > 1e-8 ? saturate(dot(c - a, d) / dot(d, d)) : 0.0;\n"
-    "    return length(c - (a + t * d)) <= r + 11.32;\n"
+    "    return length(c - (a + t * d)) <= r + 5.66;\n"
     "}\n"
     "static float3 hair_shine(constant HP &h, constant FL *L, float3 c, float3 alb, float3 P, float3 N, float3 T) {\n"
     "    float3 V = -normalize(P);\n"
@@ -8466,11 +11465,30 @@ static const char *const hair_source =
     "kernel void hair_clear(constant HP &h [[buffer(0)]], device uint *count [[buffer(7)]], uint i [[thread_position_in_grid]]) {\n"
     "    if (i < h.ntiles) count[i] = 0;\n"
     "}\n"
+    // Each tile's farthest drawn depth (as w; 1e30 where nothing is drawn), worked out as
+    // hair_fine works out each pixel's: a segment at or behind it everywhere covers none of
+    // the tile's pixels, so it is left out of the tile's list.
+    "kernel void hair_tiledepth(constant HP &h [[buffer(0)]], depth2d<float, access::read> dt [[texture(0)]],\n"
+    "                           texture2d<half, access::write> out [[texture(1)]], device float *tfar [[buffer(11)]],\n"
+    "                           uint2 tg [[threadgroup_position_in_grid]], uint2 lt [[thread_position_in_threadgroup]],\n"
+    "                           uint li [[thread_index_in_threadgroup]], uint si [[simdgroup_index_in_threadgroup]],\n"
+    "                           uint sl [[thread_index_in_simdgroup]]) {\n"
+    "    threadgroup float part[2];\n"
+    "    uint2 px = tg * 8 + lt;\n"
+    "    float ws = 0.0;\n"
+    "    if (px.x < out.get_width() && px.y < out.get_height()) {\n"
+    "        ws = 1e30; float wb = h.proj.y / min(dt.read(px) - h.proj.x, -1e-7); if (wb > 0.0) ws = wb;\n"
+    "    }\n"
+    "    ws = simd_max(ws);\n"
+    "    if (sl == 0) part[si] = ws;\n"
+    "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "    if (li == 0) tfar[tg.y * h.tiles_x + tg.x] = max(part[0], part[1]);\n"
+    "}\n"
     "kernel void hair_seg(constant HP &h [[buffer(0)]], device const uint *idx [[buffer(1)]],\n"
     "                     device const float4 *cap [[buffer(2)]], device const float4 *col [[buffer(3)]],\n"
     "                     device const float4 *st [[buffer(4)]], constant FL *L [[buffer(5)]],\n"
     "                     device Seg *seg [[buffer(6)]], device atomic_uint *count [[buffer(7)]],\n"
-    "                     uint i [[thread_position_in_grid]]) {\n"
+    "                     device const float *tfar [[buffer(11)]], uint i [[thread_position_in_grid]]) {\n"
     "    if (i >= h.nseg) return;\n"
     "    uint ia = idx[2 * i], ib = idx[2 * i + 1];\n"
     "    float4 pa = cap[2 * ia], pb = cap[2 * ib];\n"
@@ -8481,7 +11499,7 @@ static const char *const hair_source =
     "    float ha = st[ia].w * h.proj.z * 0.5 * h.vp.z / pa.w, hb = st[ib].w * h.proj.z * 0.5 * h.vp.z / pb.w;\n"
     "    float r = max(ha, hb) + 1.0;\n"
     "    float2 lo = min(a, b) - r, hi = max(a, b) + r;\n"
-    "    if (hi.x < 0.0 || hi.y < 0.0 || lo.x >= float(h.tiles_x * 16) || lo.y >= float(h.tiles_y * 16)) { seg[i] = s; return; }\n"
+    "    if (hi.x < 0.0 || hi.y < 0.0 || lo.x >= float(h.tiles_x * 8) || lo.y >= float(h.tiles_y * 8)) { seg[i] = s; return; }\n"
     // Points the game drew off screen keep an old colour, or none: the other end's.
     "    float4 ca = col[ia], cb = col[ib];\n"
     "    if (ca.w <= 0.0) ca = cb;\n"
@@ -8498,11 +11516,14 @@ static const char *const hair_source =
     "    s.ca = float4(hair_shine(h, L, ca.rgb, st[ia].xyz, Pa, Na, T), 1.0);\n"
     "    s.cb = float4(hair_shine(h, L, cb.rgb, st[ib].xyz, Pb, Nb, T), 1.0);\n"
     "    seg[i] = s;\n"
-    "    int2 t0 = max(int2(floor(lo / 16.0)), int2(0)), t1 = min(int2(floor(hi / 16.0)), int2(h.tiles_x, h.tiles_y) - 1);\n"
+    "    int2 t0 = max(int2(floor(lo / 8.0)), int2(0)), t1 = min(int2(floor(hi / 8.0)), int2(h.tiles_x, h.tiles_y) - 1);\n"
+    "    float wn = min(s.wh.x, s.wh.y);\n"
     "    for (int ty = t0.y; ty <= t1.y; ty++)\n"
-    "        for (int tx = t0.x; tx <= t1.x; tx++)\n"
-    "            if (hair_tile_hit(a, b, r, uint(tx), uint(ty)))\n"
-    "                atomic_fetch_add_explicit(&count[uint(ty) * h.tiles_x + uint(tx)], 1u, memory_order_relaxed);\n"
+    "        for (int tx = t0.x; tx <= t1.x; tx++) {\n"
+    "            uint k = uint(ty) * h.tiles_x + uint(tx);\n"
+    "            if (wn < tfar[k] && hair_tile_hit(a, b, r, uint(tx), uint(ty)))\n"
+    "                atomic_fetch_add_explicit(&count[k], 1u, memory_order_relaxed);\n"
+    "        }\n"
     "}\n"
     // The counts summed into each tile's start in the list (one group of 1024).
     "kernel void hair_scan(constant HP &h [[buffer(0)]], device const uint *count [[buffer(7)]],\n"
@@ -8523,20 +11544,23 @@ static const char *const hair_source =
     "}\n"
     "kernel void hair_scatter(constant HP &h [[buffer(0)]], device const Seg *seg [[buffer(6)]],\n"
     "                         device atomic_uint *cursor [[buffer(9)]], device uint *list [[buffer(10)]],\n"
-    "                         uint i [[thread_position_in_grid]]) {\n"
+    "                         device const float *tfar [[buffer(11)]], uint i [[thread_position_in_grid]]) {\n"
     "    if (i >= h.nseg) return;\n"
     "    Seg s = seg[i];\n"
     "    if (s.wh.x <= 0.0) return;\n"
     "    float2 a = s.ab.xy, b = s.ab.zw;\n"
     "    float r = max(s.wh.z, s.wh.w) + 1.0;\n"
     "    float2 lo = min(a, b) - r, hi = max(a, b) + r;\n"
-    "    int2 t0 = max(int2(floor(lo / 16.0)), int2(0)), t1 = min(int2(floor(hi / 16.0)), int2(h.tiles_x, h.tiles_y) - 1);\n"
+    "    int2 t0 = max(int2(floor(lo / 8.0)), int2(0)), t1 = min(int2(floor(hi / 8.0)), int2(h.tiles_x, h.tiles_y) - 1);\n"
+    "    float wn = min(s.wh.x, s.wh.y);\n"
     "    for (int ty = t0.y; ty <= t1.y; ty++)\n"
-    "        for (int tx = t0.x; tx <= t1.x; tx++)\n"
-    "            if (hair_tile_hit(a, b, r, uint(tx), uint(ty))) {\n"
-    "                uint k = atomic_fetch_add_explicit(&cursor[uint(ty) * h.tiles_x + uint(tx)], 1u, memory_order_relaxed);\n"
+    "        for (int tx = t0.x; tx <= t1.x; tx++) {\n"
+    "            uint t = uint(ty) * h.tiles_x + uint(tx);\n"
+    "            if (wn < tfar[t] && hair_tile_hit(a, b, r, uint(tx), uint(ty))) {\n"
+    "                uint k = atomic_fetch_add_explicit(&cursor[t], 1u, memory_order_relaxed);\n"
     "                if (k < h.cap) list[k] = i;\n"
     "            }\n"
+    "        }\n"
     "}\n"
     // A pixel: its coverage by each segment of the tile (the strand's width across the pixel,
     // and along it a half pixel past each end, so two segments meeting share the pixel
@@ -8547,20 +11571,20 @@ static const char *const hair_source =
     "                      texture2d<half, access::write> out [[texture(1)]],\n"
     "                      uint2 tg [[threadgroup_position_in_grid]], uint2 lt [[thread_position_in_threadgroup]],\n"
     "                      uint li [[thread_index_in_threadgroup]]) {\n"
-    "    threadgroup Seg sh[256];\n"
+    "    threadgroup Seg sh[64];\n"
     "    uint t = tg.y * h.tiles_x + tg.x, o = offs[t], n = o >= h.cap ? 0u : min(count[t], h.cap - o);\n"
-    "    uint2 px = tg * 16 + lt;\n"
+    "    uint2 px = tg * 8 + lt;\n"
     "    bool inside = px.x < out.get_width() && px.y < out.get_height();\n"
     "    float ws = 1e30;\n"
     "    if (inside) { float wb = h.proj.y / min(dt.read(px) - h.proj.x, -1e-7); if (wb > 0.0) ws = wb; }\n"
     "    float2 p = float2(px) + 0.5;\n"
     "    float kd[8]; float4 kc[8]; int kn = 0;\n"
     "    float3 tc = 0.0; float tw = 0.0, tt = 1.0;\n"
-    "    for (uint base = 0; base < n; base += 256) {\n"
+    "    for (uint base = 0; base < n; base += 64) {\n"
     "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
     "        if (base + li < n) sh[li] = seg[list[o + base + li]];\n"
     "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-    "        uint m = min(256u, n - base);\n"
+    "        uint m = min(64u, n - base);\n"
     "        for (uint j = 0; inside && j < m; j++) {\n"
     "            float4 ab = sh[j].ab, wh = sh[j].wh;\n"
     "            float2 a = ab.xy, d = ab.zw - a;\n"
@@ -8616,6 +11640,12 @@ struct hair_cap {
     uint32_t nseg, npts;
     struct hair_params hp;
     struct fog_light lights[CHAR_LIGHTS];
+    // For the physics (hair_sim.inc): the swap, the draw's half pixel and TAA offset (its
+    // inv_viewport, added after the projection as the strand shader writes `cap`), and the
+    // world-to-clip rows with them and their inverse (hsim_run, from the frame's camera).
+    struct hair_swap *hs;
+    float sim_iv[2];
+    float sim_fwd[4][4], sim_inv[4][4];
 };
 static struct hair_cap hair_caps[HAIR_CAPS];
 static int hair_ncaps;
@@ -8633,7 +11663,7 @@ static id<MTLLibrary> hair_library(void)
 }
 
 // Called by setup_draw for a strand draw: binds where its points go and notes the view.
-static void hair_capture(struct d3d_state *s, BLRender *e, float vsx, float vsy)
+static void hair_capture(struct d3d_state *s, BLRender *e, float vsx, float vsy, const struct d3d_vs_params *vsp)
 {
     struct hair_swap *hs = hair_swap;
     if (!hs->cap) {
@@ -8659,19 +11689,23 @@ static void hair_capture(struct d3d_state *s, BLRender *e, float vsx, float vsy)
                                  {env_shine, env_hair_glow, env_hair_root, fmaxf(0.05f * env_hair_fade, 0.02f)},
                                  c->nseg, c->npts, (uint32_t)n};
     memcpy(c->lights, char_lights, sizeof char_lights[0] * (size_t)n);
+    c->hs = hs, c->sim_iv[0] = vsp->inv_viewport[0], c->sim_iv[1] = vsp->inv_viewport[1];
 }
+
+#include "hair_sim.inc"
 
 // After the world view (post_run): the strands captured this frame, drawn over it.
 static void hair_run(id<MTLTexture> color, id<MTLTexture> depth)
 {
     if (hair_caps_frame != frames || !hair_ncaps) return;
     hair_caps_frame = ~0ul;
-    static id<MTLBuffer> seg, count, offs, cursor, list;
+    static id<MTLBuffer> seg, count, offs, cursor, list, tfar;
     static id<MTLTexture> out;
-    static id<MTLComputePipelineState> kclear, kseg, kscan, kscatter, kfine;
-    uint32_t tx = (uint32_t)(color.width + 15) / 16, ty = (uint32_t)(color.height + 15) / 16, nt = tx * ty;
+    static id<MTLComputePipelineState> kclear, kdepth, kseg, kscan, kscatter, kfine;
+    uint32_t tx = (uint32_t)(color.width + 7) / 8, ty = (uint32_t)(color.height + 7) / 8, nt = tx * ty;
     if (!count || count.length < nt * 4) {
         count = [mtl newBufferWithLength:nt * 4 options:MTLResourceStorageModePrivate];
+        tfar = [mtl newBufferWithLength:nt * 4 options:MTLResourceStorageModePrivate];
         offs = [mtl newBufferWithLength:nt * 4 options:MTLResourceStorageModePrivate];
         cursor = [mtl newBufferWithLength:nt * 4 options:MTLResourceStorageModePrivate];
     }
@@ -8718,32 +11752,44 @@ static void hair_run(id<MTLTexture> color, id<MTLTexture> depth)
         if (!seg || seg.length < (NSUInteger)c->nseg * 64)
             seg = [mtl newBufferWithLength:(NSUInteger)c->nseg * 64 options:MTLResourceStorageModePrivate];
         c->hp.ntiles = nt, c->hp.tiles_x = tx, c->hp.tiles_y = ty, c->hp.cap = HAIR_LIST;
-        BLCompute *e = stat_compute("hair");
-        [e setBytes:&c->hp length:sizeof c->hp atIndex:0];
-        [e setBuffer:c->ib offset:0 atIndex:1];
-        [e setBuffer:c->cap offset:0 atIndex:2];
-        [e setBuffer:c->col offset:0 atIndex:3];
-        [e setBuffer:c->strand offset:0 atIndex:4];
-        [e setBytes:c->lights length:sizeof c->lights[0] * (c->hp.nlights ? c->hp.nlights : 1) atIndex:5];
-        [e setBuffer:seg offset:0 atIndex:6];
-        [e setBuffer:count offset:0 atIndex:7];
-        [e setBuffer:offs offset:0 atIndex:8];
-        [e setBuffer:cursor offset:0 atIndex:9];
-        [e setBuffer:list offset:0 atIndex:10];
-        [e setTexture:depth atIndex:0];
-        [e setTexture:out atIndex:1];
+        if (env_hair_sim) hsim_run(c);
+        // Three encoders, so BL_GPU_STATS=2 shows each stage: the segments, the tile lists,
+        // the pixels.
         MTLSize g64 = MTLSizeMake(64, 1, 1);
-        [e setComputePipelineState:kernel_of(hair_library(), @"hair_clear", &kclear)];
-        [e dispatchThreadgroups:MTLSizeMake((nt + 63) / 64, 1, 1) threadsPerThreadgroup:g64];
-        [e setComputePipelineState:kernel_of(hair_library(), @"hair_seg", &kseg)];
-        [e dispatchThreadgroups:MTLSizeMake((c->nseg + 63) / 64, 1, 1) threadsPerThreadgroup:g64];
-        [e setComputePipelineState:kernel_of(hair_library(), @"hair_scan", &kscan)];
-        [e dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1024, 1, 1)];
-        [e setComputePipelineState:kernel_of(hair_library(), @"hair_scatter", &kscatter)];
-        [e dispatchThreadgroups:MTLSizeMake((c->nseg + 63) / 64, 1, 1) threadsPerThreadgroup:g64];
-        [e setComputePipelineState:kernel_of(hair_library(), @"hair_fine", &kfine)];
-        [e dispatchThreadgroups:MTLSizeMake(tx, ty, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-        [e endEncoding];
+        for (int stage = 0; stage < 3; stage++) {
+            BLCompute *e = stat_compute(stage == 0 ? "hair_seg" : stage == 1 ? "hair_bin" : "hair_fine");
+            [e setBytes:&c->hp length:sizeof c->hp atIndex:0];
+            [e setBuffer:c->ib offset:0 atIndex:1];
+            [e setBuffer:c->cap offset:0 atIndex:2];
+            [e setBuffer:c->col offset:0 atIndex:3];
+            [e setBuffer:c->strand offset:0 atIndex:4];
+            [e setBytes:c->lights length:sizeof c->lights[0] * (c->hp.nlights ? c->hp.nlights : 1) atIndex:5];
+            [e setBuffer:seg offset:0 atIndex:6];
+            [e setBuffer:count offset:0 atIndex:7];
+            [e setBuffer:offs offset:0 atIndex:8];
+            [e setBuffer:cursor offset:0 atIndex:9];
+            [e setBuffer:list offset:0 atIndex:10];
+            [e setBuffer:tfar offset:0 atIndex:11];
+            [e setTexture:depth atIndex:0];
+            [e setTexture:out atIndex:1];
+            if (stage == 0) {
+                [e setComputePipelineState:kernel_of(hair_library(), @"hair_clear", &kclear)];
+                [e dispatchThreadgroups:MTLSizeMake((nt + 63) / 64, 1, 1) threadsPerThreadgroup:g64];
+                [e setComputePipelineState:kernel_of(hair_library(), @"hair_tiledepth", &kdepth)];
+                [e dispatchThreadgroups:MTLSizeMake(tx, ty, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [e setComputePipelineState:kernel_of(hair_library(), @"hair_seg", &kseg)];
+                [e dispatchThreadgroups:MTLSizeMake((c->nseg + 63) / 64, 1, 1) threadsPerThreadgroup:g64];
+            } else if (stage == 1) {
+                [e setComputePipelineState:kernel_of(hair_library(), @"hair_scan", &kscan)];
+                [e dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1024, 1, 1)];
+                [e setComputePipelineState:kernel_of(hair_library(), @"hair_scatter", &kscatter)];
+                [e dispatchThreadgroups:MTLSizeMake((c->nseg + 63) / 64, 1, 1) threadsPerThreadgroup:g64];
+            } else {
+                [e setComputePipelineState:kernel_of(hair_library(), @"hair_fine", &kfine)];
+                [e dispatchThreadgroups:MTLSizeMake(tx, ty, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            }
+            [e endEncoding];
+        }
         MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
         rp.colorAttachments[0].texture = color;
         rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
@@ -8822,6 +11868,22 @@ static void draw_patches(BLRender *e, id<MTLBuffer> ib, NSUInteger io, MTLIndexT
                  indexBuffer:grid indexBufferOffset:0 instanceCount:ic / 3 baseVertex:0 baseInstance:0];
 }
 
+// How many of a shader's float constants a draw uploads (of `all`): up to the last it
+// reads. All of them for one that reads them through an address register, and for the
+// fixed-function stages.
+static NSUInteger consts_used(BLShader *sh, NSUInteger all)
+{
+    if (!sh->code || sh->info.const_relative) return all;
+    NSUInteger n = 1;
+    for (int w = 7; w >= 0; w--)
+        if (sh->info.const_read[w]) {
+            n = 32 * (NSUInteger)w + 32 - (NSUInteger)__builtin_clz(sh->info.const_read[w]);
+            break;
+        }
+    return n < all ? n : all;
+}
+
+static void planar_consts(BLRender *e, BLShader *vs, const float vc[256][4], float clip_y);  // planar test
 static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct element *el, int nel,
                       struct pipe_key *k)
 {
@@ -8872,6 +11934,10 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
             k->blend[4] = rs[207], k->blend[5] = rs[208], k->blend[6] = rs[209];
         } else {
             k->blend[4] = src, k->blend[5] = dst, k->blend[6] = rs[171];
+            // For Unreal (BL_UE_PLAY), what goes over the world is laid over Unreal's picture by
+            // its alpha, so the back buffer's alpha must be the coverage, a + dst * (1 - a),
+            // not the a * a that blending it like the colour gives.
+            if (src == 5 && dst == 6 && rt == s->back_buffer && ue_play()) k->blend[4] = 2;
         }
     }
     k->write_mask = rs[168] & 15;
@@ -8907,7 +11973,8 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
         // a flat one otherwise (hair, teeth), for the same shine and light.
         detail_map = nil, detail_color = nil, detail_face = 0, detail_mask = nil;
         struct obj *t0 = s->texture[0];
-        if (k->psv.skin == 1 && env_detail > 0 && t0 && t0->type == OBJ_TEXTURE && t0->subs[0] && t0->subs[0]->mem) {
+        if (k->psv.skin == 1 && env_detail > 0 && t0 && t0->type == OBJ_TEXTURE && t0->subs[0] && t0->subs[0]->mem &&
+            !drawn_as_game(t0->tex_name)) {
             id<MTLTexture> color = nil;
             detail_map = detail_normal_timed(mtl, t0->serial, 0, t0->fills, t0->width, t0->height, t0->format, bl_g2h(t0->subs[0]->mem),
                                           t0->subs[0]->pitch, &color);
@@ -8945,10 +12012,18 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
         k->psv.detail = k->psv.hair = k->psv.skin = 0;
         k->vsv.smooth_normal = 1, k->vsv.tess = 0;
     }
+    // The game's own fringe beside strands, swayed by their physics (hair_sim.inc hs_sway), in
+    // the world view. Only its own draw: the strands' swap holds the same buffer, which is far
+    // too small for their points.
+    if (hair_swap && hair_swap->sway_buf && !hair_swap->strand && env_hair_sim && view_state != 2 && enc_color &&
+        enc_color == s->back_buffer)
+        k->vsv.sway = 1;
     // The surfaces' colour likewise, marked in its alpha: props (2) for the contact shadows,
     // with a vertex shader, not skinned, and no second set of texture coordinates; the map's
     // brushes and displacements (3), which read their lightmaps with one, for the bounced
-    // light (their light from other surfaces is baked in already).
+    // light (their light from other surfaces is baked in already). The map's decals and
+    // posters (lightmapped, blended by their alpha, with a depth bias) are blended in over
+    // the wall's (4), so the live lamps light the sign and not the bricks under it.
     if (enc_albedo) {
         k->albedo = !rs[27] && (rs[168] & 7) && !(ps->info.color_outputs & 4) ? 2 : 1;
         int skinned = 0, lightmapped = 0;
@@ -8958,7 +12033,10 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
                 lightmapped |= vs->info.input_usage[i] == 5 && vs->info.input_index[i] == 1;
             }
         int kind = !s->vs || skinned ? 1 : lightmapped ? 3 : 2;
-        k->psv.albedo = k->albedo == 2 ? (uint8_t)kind : 0;
+        if (k->albedo == 1 && kind == 3 && (rs[168] & 7) && !(ps->info.color_outputs & 4) && (rs[195] || rs[175]) &&
+            k->blend[0] && k->blend[1] == 5 && k->blend[2] == 6 && k->blend[3] <= 1)  // SRCALPHA, INVSRCALPHA, ADD
+            k->albedo = 3, kind = 4;
+        k->psv.albedo = k->albedo >= 2 ? (uint8_t)kind : 0;
     }
     // And their facing (shader draws only). The map's see-through lightmapped surfaces (a
     // shore's sand laid over the beach) leave the facing alone but are lit as the rest are,
@@ -8967,12 +12045,43 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
         int shaded = (rs[168] & 7) && ps->code && !(ps->info.color_outputs & 8);
         k->surface = !rs[27] && shaded ? 2 : 1;
         k->psv.surface = k->surface == 2 || (shaded && rs[27] && k->psv.lightmap);
+        // And how far they stand out, written with the facing (variant surface 2).
+        if (enc_disp) {
+            k->disp = k->surface;
+            if (k->disp == 2 && k->psv.surface) k->psv.surface = 2;
+            // Characters (skinned) write no facing: their low-poly faces' creases (the nose,
+            // the brows) are not corners to round, and rounding them drew hard light lines.
+            if (k->psv.surface == 2 && s->vs)
+                for (int i = 0; i < 16; i++)
+                    if ((vs->info.input_mask & (1u << i)) && (vs->info.input_usage[i] == 1 || vs->info.input_usage[i] == 2))
+                        k->psv.surface = 3;
+        }
+    }
+    // A see-through shader draw over the surfaces (SRCALPHA, INVSRCALPHA: posters, smoke,
+    // glass) takes as much of their facing away as it covers (d3d_shader_variant
+    // disp_alpha), so its edges are not rounded with the wall's under it.
+    if (enc_disp && k->disp == 1 && ps->code && (rs[168] & 7) && k->blend[0] && k->blend[1] == 5 && k->blend[2] == 6) {
+        k->disp = 3, k->psv.disp_alpha = 1;
+    }
+    // FSR 3's reactive mask: a solid draw clears it; a see-through one marks it by its alpha
+    // (SRCALPHA, INVSRCALPHA, or premultiplied ONE, INVSRCALPHA) or by the light it adds
+    // (ONE, ONE; SRCALPHA, ONE: that times its alpha). Decals (a depth bias) move with the
+    // surface under them and darkening ones (ZERO or DESTCOLOR first: shadows) change no
+    // light of their own, so neither marks it.
+    if (enc_reactive) {
+        uint32_t src = k->blend[1], dst = k->blend[2];
+        if (!(rs[168] & 7) || (ps->code && !(ps->info.color_outputs & 1))) k->reactive = 1;
+        else if (!k->blend[0]) k->reactive = 2, k->psv.reactive = 1;
+        else if (rs[195] || rs[175] || src == 1 || src == 9) k->reactive = 1;
+        else k->reactive = 3, k->psv.reactive = (uint8_t)(dst == 6 && (src == 5 || src == 2) ? 2 : src == 5 ? 4 : 3);
     }
     if (k->psv.hair && hair_pass >= 2) {  // SRCALPHA, INVSRCALPHA, ADD
         k->blend[0] = 1, k->blend[1] = k->blend[4] = 5, k->blend[2] = k->blend[5] = 6, k->blend[3] = k->blend[6] = 1;
         k->info = 1;
         if (k->albedo) k->albedo = 1;
         if (k->surface) k->surface = 1, k->psv.surface = 0;
+        if (k->disp) k->disp = 1, k->psv.disp_alpha = 0;
+        if (k->reactive) k->reactive = 1, k->psv.reactive = 0;
     }
     if (overlay_depth) {  // depth alone: no colour, nothing blended
         memset(k->blend, 0, sizeof k->blend);
@@ -8980,6 +12089,8 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
         if (k->info) k->info = 1;
         if (k->albedo) k->albedo = 1;
         if (k->surface) k->surface = 1;
+        if (k->disp) k->disp = 1, k->psv.disp_alpha = 0;
+        if (k->reactive) k->reactive = 1, k->psv.reactive = 0;
         k->psv.dither = 1;
     }
 
@@ -8998,7 +12109,7 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
     uint32_t bf = rs[193];
     [e setBlendColorRed:(bf >> 16 & 255) / 255.0f green:(bf >> 8 & 255) / 255.0f blue:(bf & 255) / 255.0f
                   alpha:(bf >> 24) / 255.0f];
-    [e setFrontFacingWinding:MTLWindingClockwise];
+    [e setFrontFacingWinding:planar_now ? MTLWindingCounterClockwise : MTLWindingClockwise];  // planar test: mirrored
     [e setCullMode:rs[22] == 2 ? MTLCullModeFront : rs[22] == 3 ? MTLCullModeBack : MTLCullModeNone];
     [e setTriangleFillMode:rs[8] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
     [e setDepthBias:u2f(rs[195]) * 16777215.0f slopeScale:u2f(rs[175]) clamp:0];
@@ -9008,7 +12119,6 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
     memcpy(vc, s->vs_f, sizeof vc);
     for (int i = 0; i < vs->info.ndefs; i++)
         if (vs->info.defs[i].reg < 256) memcpy(vc[vs->info.defs[i].reg], vs->info.defs[i].value, 16);
-    gi_light(s, vs, vc);
     if (vs->ff_vertex) {
         float m[16], t[16];
         if (vs->ffv.positiont) {
@@ -9021,7 +12131,7 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
                 for (int i = 0; i < 4; i++) vc[j][i] = m[4 * i + j];  // columns
         }
     }
-    [e setVertexBytes:vc length:sizeof vc atIndex:20];
+    [e setVertexBytes:vc length:consts_used(vs, 256) * sizeof vc[0] atIndex:20];
     // The world view on the back buffer may pass white (its float format), unless its
     // blending weighs by colour (SRCCOLOR, INVSRCCOLOR, DESTCOLOR, INVDESTCOLOR), which
     // takes 0 to 1 as D3D9 gives it. The view model and HUD (after post_apply's tone map)
@@ -9069,7 +12179,7 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
     int to_back_buffer = enc_color && enc_color == s->back_buffer;
     // A world view has its camera away from the origin; the main menu's smoke is drawn
     // with a camera at the origin (the w row has no translation), like a sky box.
-    if (perspective && to_back_buffer && fabsf(w_row[3]) > 1e-4f) frame_has_3d++;
+    if (!planar_now && perspective && to_back_buffer && fabsf(w_row[3]) > 1e-4f) frame_has_3d++;
     // Screens with no world view (the main menu, loading screens) fill the window's width
     // like everything else.
     if (env_widescreen && aspect > 4.0f / 3.0f + 0.01f && perspective) {
@@ -9084,7 +12194,7 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
         }
         if (proj > 0 && aspect > proj * 1.01f) vp.clip_y = aspect / proj;
     }
-    if (perspective && to_back_buffer && fabsf(w_row[3]) > 1e-4f && s->viewport[2] == rt->width &&
+    if (!planar_now && perspective && to_back_buffer && fabsf(w_row[3]) > 1e-4f && s->viewport[2] == rt->width &&
         s->viewport[3] == rt->height && u2f(s->viewport[4]) == 0 && u2f(s->viewport[5]) >= 0.99f) {
         const float(*r)[4] = vs->ff_vertex ? vc : vc + 8;
         note_projection(r[0], r[1], r[2], r[3], vp.clip_y);
@@ -9096,31 +12206,40 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
     }
     // The world view's draws (not the view model's, drawn with a narrowed depth range,
     // nor a menu's) move by this frame's offset, on top of D3D9's half pixel.
+    int jittered = 0;
     if (perspective && to_back_buffer && !menu_frame && view_state != 2 && fabsf(w_row[3]) > 1e-4f &&
         u2f(s->viewport[5]) >= 0.99f && s->viewport[2] && s->viewport[3]) {
+        jittered = taa_jitter[0] != 0 || taa_jitter[1] != 0;
         vp.inv_viewport[0] += 2 * taa_jitter[0] / (s->viewport[2] * vsx);
         vp.inv_viewport[1] += 2 * taa_jitter[1] / (s->viewport[3] * vsy);
     }
     set_viewport(s, e, (uint32_t)rtt.width, (uint32_t)rtt.height);
     [e setVertexBytes:&vp length:sizeof vp atIndex:21];
-    // A character in the world view, for its own motion (BLMotionDraw).
+    // planar test: drawn again for the mirror, or one to note for it
+    if (planar_now) planar_consts(e, vs, (const float(*)[4])vc, vp.clip_y);
+    planar_draw_ok = perspective && to_back_buffer && !menu_frame && view_state == 1 && fabsf(w_row[3]) > 1e-4f &&
+                     u2f(s->viewport[5]) >= 0.99f && s->viewport[2] == rt->width && s->viewport[3] == rt->height;
+    // A character or object in the world view, for its own motion (BLMotionDraw).
     motion_now = nil;
-    if (s->vs && perspective && to_back_buffer && !menu_frame && view_state != 2 && fabsf(w_row[3]) > 1e-4f &&
+    if (!planar_now && s->vs && perspective && to_back_buffer && !menu_frame && view_state != 2 && fabsf(w_row[3]) > 1e-4f &&
         !k->vsv.strand && s->viewport[2] == rt->width && s->viewport[3] == rt->height && u2f(s->viewport[5]) >= 0.99f) {
         int skinned = 0;
         for (int i = 0; i < 16; i++)
             if ((vs->info.input_mask & (1u << i)) && (vs->info.input_usage[i] == 1 || vs->info.input_usage[i] == 2))
                 skinned = 1;
-        if (skinned) {
+        // A rigid draw only when solid: a see-through beam or glow owns no depth to move.
+        if (skinned || (!k->blend[0] && s->rs[14])) {
             motion_now = [BLMotionDraw new];
             motion_now->vs = vs;
             motion_now->key = *k;
             motion_now->c = [NSData dataWithBytes:vc length:sizeof vc];
             motion_now->vp = vp;
+            motion_now->rigid = !skinned;
         }
     }
     if (k->vsv.tess) [e setVertexBytes:&view_proj length:sizeof view_proj atIndex:22];
-    if (k->vsv.strand) hair_capture(s, e, vsx, vsy);
+    if (k->vsv.strand) hair_capture(s, e, vsx, vsy, &vp);
+    if (k->vsv.sway) [e setVertexBuffer:hair_swap->sway_buf offset:0 atIndex:24];
 
     float pc[224][4];
     memcpy(pc, s->ps_f, sizeof pc);
@@ -9131,7 +12250,7 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
         pc[0][0] = (f >> 16 & 255) / 255.0f, pc[0][1] = (f >> 8 & 255) / 255.0f;
         pc[0][2] = (f & 255) / 255.0f, pc[0][3] = (f >> 24) / 255.0f;
     }
-    [e setFragmentBytes:pc length:sizeof pc atIndex:0];
+    [e setFragmentBytes:pc length:consts_used(ps, 224) * sizeof pc[0] atIndex:0];
     struct d3d_ps_params pp;
     memset(&pp, 0, sizeof pp);
     // A prop's tag (d3d_shader_variant albedo 2), from its vertices' buffer and place in it:
@@ -9140,10 +12259,12 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
         uint64_t h = (s->stream[0]->serial * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)s->stream_offset[0] * 0xC2B2AE3D27D4EB4Full);
         pp.tag = (float)(66 + (h >> 32) % 120) / 255.0f;
     }
+    if (k->psv.albedo && env_gi) pp.glow = (float)texture_glow(s->texture[0]);
     // How far past white (world_float, hdr_lit above).
     pp.out_max = world_float ? 64 : 1;
     pp.stage_max = hdr_lit ? 64 : 1;
     pp.out_gain = hdr_lit && added ? hdr_peak() : 1;
+    pp.atest = jittered ? (float)(taa_phase + 1) : 0;
     memcpy(pp.i, s->ps_i, sizeof pp.i);
     memcpy(pp.b, s->ps_b, sizeof pp.b);
     for (int i = 0; i < ps->info.ndefis; i++)
@@ -9160,11 +12281,12 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
         if ((ps->info.sampler_mask & (1u << i)) && s->texture[i] && s->texture[i]->type == OBJ_TEXTURE && s->texture[i]->rain)
             wet_rain_frame = frames;
     // The most any of its textures' materials reflects (reflection info without a cubemap).
-    for (int i = 0; i < 8 && env_ssr; i++)
+    for (int i = 0; i < 8 && ssr_on(); i++)
         if ((ps->info.sampler_mask & (1u << i)) && s->texture[i] && s->texture[i]->type == OBJ_TEXTURE)
             pp.gloss = fmaxf(pp.gloss, s->texture[i]->gloss);
-    // How its material takes the rain: the most any of its textures' does, none with a soft one.
-    for (int i = 0, soft = 0; i < 8 && wet_on() && !soft; i++)
+    // How its material takes the rain (and, with reflections, which ground is hard, for the
+    // dry ground's sheen): the most any of its textures' does, none with a soft one.
+    for (int i = 0, soft = 0; i < 8 && (wet_on() || ssr_on()) && !soft; i++)
         if ((ps->info.sampler_mask & (1u << i)) && s->texture[i] && s->texture[i]->type == OBJ_TEXTURE) {
             int w = s->texture[i]->wet;
             if (w < 0) soft = 1, pp.wet = 0;
@@ -9197,7 +12319,7 @@ static int setup_draw(struct d3d_state *s, BLRender *e, uint32_t type, struct el
         if (rock == 2 || (rock && draw_remodelled) || draw_brush_remodelled) hm = nil;  // relief in the geometry
         pp.graze = hm && ground ? 1 : 0, pp.pom_max = env_pom_ground;
         pp.pom = hm ? env_pom_depth * (rock ? env_pom_rock : 1) : 0, pp.pom_dist = env_pom_dist;
-        pp.cavity = hm && rock ? 1 : 0;
+        pp.cavity = hm && rock ? 1 : k->psv.surface >= 2 && hm && !ground ? env_ssdm_cavity : 0;
         pp.grain = rock == 2 ? 0.8f : 0;  // cliffs' textures stretch over the whole cliff
         [e setFragmentTexture:pm ? pm : bl_detail_flat(mtl) atIndex:12];
         [e setFragmentTexture:hm ? hm : bl_detail_flat(mtl) atIndex:19];
@@ -9273,6 +12395,7 @@ static id<MTLBuffer> index_data(uint32_t type, const void *src, int is32, uint32
 // Keyed by the mesh and the buffers' serials (they are dropped with the buffers, swaps_forget).
 struct hair_key { const void *m; uint64_t vb, ib; uint32_t voff, start, count; int32_t base; };
 static NSMutableDictionary<NSData *, NSValue *> *hair_swaps;
+static struct lookaside hair_la;  // in front of hair_swaps
 
 static struct hair_swap *hair_swap_for(struct d3d_state *s, struct element *el, int nel, uint32_t start,
                                        uint32_t count, int32_t base_vertex)
@@ -9298,11 +12421,17 @@ static struct hair_swap *hair_swap_for(struct d3d_state *s, struct element *el, 
     struct obj *vbo = s->stream[pe->stream], *ibo = s->indices;
     if (!m || !vbo || !vbo->mem) return NULL;
     struct hair_key key = {m, vbo->serial, ibo->serial, s->stream_offset[pe->stream], start, count, base_vertex};
+    void *seen;
+    if (la_get(&hair_la, &key, sizeof key, &seen)) return seen;
     NSData *kd = [NSData dataWithBytes:&key length:sizeof key];
     if (!hair_swaps) hair_swaps = [NSMutableDictionary new];
     NSValue *known = hair_swaps[kd];
-    if (known) return known.pointerValue;
+    if (known) {
+        la_put(&hair_la, &key, sizeof key, known.pointerValue);
+        return known.pointerValue;
+    }
     hair_swaps[kd] = [NSValue valueWithPointer:NULL];
+    la_put(&hair_la, &key, sizeof key, NULL);
     int is32 = ibo->format == 102;
     uint32_t stride = s->stream_stride[pe->stream], ni = count * 3;
     if ((uint64_t)(start + ni) * (is32 ? 4 : 2) > ibo->size) return NULL;
@@ -9329,6 +12458,7 @@ static struct hair_swap *hair_swap_for(struct d3d_state *s, struct element *el, 
         free(keep);
         fprintf(stderr, "[metal] hair: %u of %u triangles kept\n", nk / 3, count);
         hair_swaps[kd] = [NSValue valueWithPointer:hs];
+        la_put(&hair_la, &key, sizeof key, hs);
         return hs;
     }
     // The draw's vertices.
@@ -9411,6 +12541,7 @@ static struct hair_swap *hair_swap_for(struct d3d_state *s, struct element *el, 
     }
     id<MTLBuffer> out = [mtl newBufferWithLength:(NSUInteger)m->nverts * stride options:MTLResourceStorageModeShared];
     uint8_t *o = out.contents;
+    if (m->strand) hs->rest = malloc((size_t)m->nverts * 12);
     for (uint32_t v = 0; v < m->nverts; v++) {
         const float *src = &m->verts[v * 8];
         float q[3], n[3];
@@ -9427,6 +12558,7 @@ static struct hair_swap *hair_swap_for(struct d3d_state *s, struct element *el, 
         uint8_t *r = o + (size_t)v * stride;
         memcpy(r, vb + (size_t)ids[nearest] * stride, stride);
         memcpy(r + pe->offset, q, 12);
+        if (hs->rest) memcpy(&hs->rest[v * 3], q, 12);
         if (ne) memcpy(r + ne->offset, n, 12);
         memcpy(r + te->offset, &src[6], 8);
     }
@@ -9439,11 +12571,22 @@ static struct hair_swap *hair_swap_for(struct d3d_state *s, struct element *el, 
             so[v * 4 + 3] = (float)(sc * m->strand[v * 4 + 3]);
         }
         hs->npts = m->nverts;
+        // The scalp (m->base's triangle centres) by the same fit, for the physics: points on
+        // it are pinned, those near it follow the head closely.
+        if (m->nbase) {
+            hs->scalp = malloc((size_t)m->nbase * 12), hs->nscalp = m->nbase;
+            for (uint32_t b = 0; b < m->nbase; b++)
+                for (int k = 0; k < 3; k++) {
+                    const float *bc = &m->base[b * 3];
+                    hs->scalp[b * 3 + k] = (float)(sc * (R[k][0] * bc[0] + R[k][1] * bc[1] + R[k][2] * bc[2]) + t[k]);
+                }
+        }
     }
     // The game's triangles to keep under the strips: those whose centre is one of m->base,
-    // placed by the same fit (the scalp, without the locks the strips replace).
+    // placed by the same fit (the scalp, without the locks the strips replace); and those
+    // drawn as the game draws them, one of m->own.
     if (m->nbase) {
-        uint32_t *keep = malloc((size_t)ni * 4), nk = 0;
+        uint32_t *keep = malloc((size_t)ni * 4), nk = 0, *own = malloc((size_t)ni * 4), no = 0;
         float tol = 0.01f * (float)sqrt(rm);
         for (uint32_t tr = 0; tr < count; tr++) {
             float c[3] = {0};
@@ -9454,18 +12597,58 @@ static struct hair_swap *hair_swap_for(struct d3d_state *s, struct element *el, 
                 for (int j = 0; j < 3; j++) c[j] += pv[j] / 3;
             }
             int hit = 0;
-            for (uint32_t b = 0; b < m->nbase && !hit; b++) {
-                const float *bc = &m->base[b * 3];
+            for (uint32_t b = 0; b < m->nbase + m->nown && !hit; b++) {
+                const float *bc = b < m->nbase ? &m->base[b * 3] : &m->own[(b - m->nbase) * 3];
                 float d2 = 0;
                 for (int k = 0; k < 3; k++) {
                     float q = (float)(sc * (R[k][0] * bc[0] + R[k][1] * bc[1] + R[k][2] * bc[2]) + t[k]) - c[k];
                     d2 += q * q;
                 }
-                hit = d2 < tol * tol;
+                if (d2 < tol * tol) hit = b < m->nbase ? 1 : 2;
             }
-            if (hit)
+            if (hit == 1)
                 for (int k = 0; k < 3; k++) keep[nk++] = vi[k];
+            if (hit == 2)
+                for (int k = 0; k < 3; k++) own[no++] = vi[k];
         }
+        if (no) hs->own_ib = [mtl newBufferWithBytes:own length:(NSUInteger)no * 4 options:MTLResourceStorageModeShared];
+        hs->nown_idx = no;
+        // Their sway: each vertex by how far it is from the scalp, from none for the nearest
+        // to all for the farthest (the tips), eased in.
+        if (no && hs->scalp && hs->nscalp) {
+            uint32_t vmax = 0;
+            for (uint32_t i = 0; i < no; i++) vmax = own[i] > vmax ? own[i] : vmax;
+            uint32_t nv = vmax + 1;
+            float *dist = malloc((size_t)nv * 4), dlo = 1e30f, dhi = 0;
+            uint8_t *used = calloc(nv, 1);
+            for (uint32_t i = 0; i < no; i++) used[own[i]] = 1;
+            for (uint32_t v = 0; v < nv; v++) {
+                dist[v] = 0;
+                if (!used[v]) continue;
+                const float *q = (const float *)(vb + (size_t)(base_vertex + (int32_t)v) * stride + pe->offset);
+                float d = 1e30f;
+                for (uint32_t j = 0; j < hs->nscalp; j++) {
+                    const float *sc3 = &hs->scalp[j * 3];
+                    float dx = q[0] - sc3[0], dy = q[1] - sc3[1], dz = q[2] - sc3[2], d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < d) d = d2;
+                }
+                dist[v] = sqrtf(d), dlo = fminf(dlo, dist[v]), dhi = fmaxf(dhi, dist[v]);
+            }
+            hs->own_vb = [mtl newBufferWithBytes:vb + (size_t)base_vertex * stride length:(NSUInteger)nv * stride
+                                         options:MTLResourceStorageModeShared];
+            hs->sway_buf = [mtl newBufferWithLength:16 + (NSUInteger)nv * 4 options:MTLResourceStorageModeShared];
+            memset(hs->sway_buf.contents, 0, 16);
+            float *w = (float *)hs->sway_buf.contents + 4;
+            for (uint32_t v = 0; v < nv; v++) {
+                float x = used[v] && dhi > dlo ? (dist[v] - dlo) / (dhi - dlo) : 0;
+                x = fminf(fmaxf((x - 0.1f) / 0.9f, 0), 1);
+                w[v] = x * x * (3 - 2 * x);
+            }
+            hs->sway_st = [mtl newBufferWithLength:80 options:MTLResourceStorageModeShared];
+            memset(hs->sway_st.contents, 0, hs->sway_st.length);
+            free(dist), free(used);
+        }
+        free(own);
         hs->nbase_idx = nk;
         hs->base_ib = [mtl newBufferWithBytes:keep length:(NSUInteger)(nk ? nk : 1) * 4
                                       options:MTLResourceStorageModeShared];
@@ -9488,12 +12671,14 @@ static struct hair_swap *hair_swap_for(struct d3d_state *s, struct element *el, 
             }
         }
         free(keep);
-        fprintf(stderr, "[metal] hair: %u of the game's %u triangles kept under the strips\n", nk / 3, count);
+        fprintf(stderr, "[metal] hair: %u of the game's %u triangles kept under the strips, %u drawn as its own\n", nk / 3,
+                count, no / 3);
     }
     free(ids), free(mp);
     hs->vb = out, hs->nidx = m->nidx, hs->tex = m->tex, hs->base_tex = m->base_color;
     hs->ib = [mtl newBufferWithBytes:m->idx length:(NSUInteger)m->nidx * 4 options:MTLResourceStorageModeShared];
     hair_swaps[kd] = [NSValue valueWithPointer:hs];
+    la_put(&hair_la, &key, sizeof key, hs);
     return hs;
 }
 
@@ -9517,7 +12702,7 @@ struct lightmap_page {
     uint16_t *rects;            // 4 per texel
     id<MTLTexture> gpu;
     uint32_t dirty[4];          // rows and columns changed since the upload: x0, y0, x1, y1
-    NSMutableSet<NSData *> *ranges;  // draws already read (emptied at LIGHTMAP_MAX_RANGES)
+    NSMutableSet<NSData *> *ranges;  // draws already read (emptied at LIGHTMAP_MAX_RANGES; see lightmap_read_la)
     // The lighting rebake (BL_REBAKE), for the map rb_gen counts (bl_rebake_gen):
     int rb_gen;
     struct lightmap_surf *surfs;  // surfaces seen, not yet matched to the map's faces
@@ -9527,7 +12712,7 @@ struct lightmap_page {
     uint8_t *matched;           // by face: matched already
     uint16_t *rb_rects;         // 4 per texel: a rebaked face's rectangle (x0 + 0x8000), else 0
     id<MTLTexture> rb_gpu;      // rects, with rb_rects over them
-    int rb_mode;                // env_rebake when the page was started for it
+    int rb_mode;                // rebake_mode() when the page was started for it
     int rb_scale;               // rb_page's size over the page's
     id<MTLTexture> rb_page;     // the rebaked light, linear (RGB9E5), rb_scale times the size
     id<MTLTexture> rb_old;      // the map's own steady light as the game encodes it, linear
@@ -9535,20 +12720,26 @@ struct lightmap_page {
     uint32_t rb_dirty[4];       // as dirty, for rb_gpu
 };
 #define LIGHTMAP_MAX_RANGES 65536
-static NSMutableDictionary<NSValue *, NSValue *> *lightmap_pages;  // by page (struct obj *)
+static unsigned long lightmap_npages;  // pages made (each in its texture's obj lightmap)
+// In front of the pages' ranges for static draws, by page and key: cleared whenever a
+// page's ranges are emptied or a page goes.
+static struct lookaside lightmap_read_la;
 static uint32_t lightmap_surfaces, lightmap_clashes;  // surfaces that noted a new texel
 static uint32_t lightmap_reads;  // draws whose coordinates were read
 static int lightmap_missed;  // the draw reads a page with a sampler bl_lightmap does not (BL_DRAW_DUMP=lightmap)
+
+// The page of `t`, NULL if it is none.
+static struct lightmap_page *lightmap_page_of(struct obj *t) { return t->lightmap; }
 
 // Debugging: draws that read a known page plain, logged once per pair of shaders.
 static void lightmap_note_missed(struct d3d_state *s)
 {
     lightmap_missed = 0;
-    if (!lightmap_pages.count || !s->ps) return;
+    if (!lightmap_npages || !s->ps) return;
     BLShader *ps = shader_of(s->ps);
     for (int i = 0; i < 8; i++)
         if ((ps->info.sampler_mask & (1u << i)) && s->texture[i] && !(lightmap_draw && (lightmap_stages >> i & 1)) &&
-            lightmap_pages[[NSValue valueWithPointer:s->texture[i]]])
+            lightmap_page_of(s->texture[i]))
             lightmap_missed = 1;
     static uint32_t seen[64][2];
     static int nseen;
@@ -9562,10 +12753,10 @@ static void lightmap_note_missed(struct d3d_state *s)
 
 static void lightmap_forget(struct obj *o)
 {
-    NSValue *key = [NSValue valueWithPointer:o];
-    struct lightmap_page *p = lightmap_pages ? [lightmap_pages[key] pointerValue] : NULL;
+    struct lightmap_page *p = o->lightmap;
     if (!p) return;
-    [lightmap_pages removeObjectForKey:key];
+    o->lightmap = NULL, lightmap_npages--;
+    la_clear(&lightmap_read_la);
     if (lightmap_draw == p) lightmap_draw = NULL;
     free(p->rects), free(p->surfs), free(p->matches), free(p->matched), free(p->rb_rects);
     p->gpu = nil, p->ranges = nil, p->rb_gpu = nil, p->rb_page = nil, p->rb_old = nil, p->rb_dir = nil;
@@ -9601,8 +12792,9 @@ static void lightmap_dirty(uint32_t d[4], int x0, int y0, int x1, int y1)
 
 // --- the lighting rebake in the game ------------------------------------------------
 //
-// With the Rebaked Lighting option (BL_REBAKE; Visual tab), the map baked again (lm_bake.h:
-// finer, with soft ray-traced shadows, bounced light and the sky) takes the place of the
+// With the Rebaked Lighting option (BL_REBAKE; Visual tab), the map baked again ahead of time
+// and shipped (lm_bake.h: finer, with soft ray-traced shadows, bounced light and the sky;
+// never baked in the game, and a map with none keeps its own) takes the place of the
 // game's own steady light, surface by surface. Each surface lightmap_for finds is noted with
 // three of its corners (their positions and lightmap coordinates) and matched to the map
 // face it was made from: one that has those corners (a displacement's: its points), and
@@ -9629,6 +12821,11 @@ struct lightmap_surf {
 struct lightmap_match { int face, rx, ry, sx, sy, copies; };
 
 static const struct bl_rebake *rebake_now;  // the open map's bake, once done (this frame's)
+// The light the pages take: the option, and 2 with the live lamps (the bake's light less theirs).
+static int rebake_mode(void)
+{
+    return env_rebake + 2 * (env_rebake && lamps_live(rebake_now));
+}
 static int rebake_gen_now;
 static unsigned long rebake_frame = ~0ul;
 static long rebake_budget;                // luxels left to fill this frame
@@ -9818,6 +13015,7 @@ static void rebake_fill(struct lightmap_page *p, const struct bl_rebake *rb, con
     const struct bl_bsp_face *f = &rb->world->faces[m->face];
     int w0 = f->size[0] + 1, h0 = f->size[1] + 1, n0 = w0 * h0, sc = bk ? bk->scale : 1, ds = sc / 2 > 1 ? sc / 2 : 1;
     const struct bl_bake_face *bf = bk ? &bk->faces[m->face] : NULL;
+    uint32_t(*light)[4] = !bk ? NULL : rebake_mode() & 2 ? bk->bounce : bk->light;
     if (bf && (bf->w != w0 * sc || bf->h != h0 * sc)) return;
     if (!p->rb_page || p->rb_scale != sc) {
         p->rb_page = rebake_texture(MTLPixelFormatRGB9E5Float, p->w * sc, p->h * sc);
@@ -9844,7 +13042,7 @@ static void rebake_fill(struct lightmap_page *p, const struct bl_rebake *rb, con
                     for (int xx = x * b; xx < x * b + b; xx++)
                         for (int d = 0; d < 3; d++) {
                             float c[3];
-                            bl_bake_unpack(bk->light[bf->offset + yy * bf->w + xx][1 + d], c);
+                            bl_bake_unpack(light[bf->offset + yy * bf->w + xx][1 + d], c);
                             l[d] += 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
                         }
                 sum = l[0] + l[1] + l[2];
@@ -9861,7 +13059,7 @@ static void rebake_fill(struct lightmap_page *p, const struct bl_rebake *rb, con
             if (!bk) hi[i] = bl_bake_pack(lin[i]);
         }
         if (bk)
-            for (int i = 0; i < n0 * sc * sc; i++) hi[i] = bk->light[bf->offset + i][k];
+            for (int i = 0; i < n0 * sc * sc; i++) hi[i] = light[bf->offset + i][k];
         [p->rb_page replaceRegion:MTLRegionMake2D((NSUInteger)x0 * sc, (NSUInteger)y0 * sc, (NSUInteger)w0 * sc,
                                                   (NSUInteger)h0 * sc)
                       mipmapLevel:0
@@ -9893,13 +13091,13 @@ static void rebake_fill(struct lightmap_page *p, const struct bl_rebake *rb, con
 // the rebake.
 static void lightmap_rebake_reset(struct lightmap_page *p, int gen)
 {
-    p->rb_gen = gen, p->rb_mode = env_rebake;
+    p->rb_gen = gen, p->rb_mode = rebake_mode();
     p->nsurfs = p->nmatches = p->nfilled = 0;
     free(p->matched), p->matched = NULL;
     memset(p->rects, 0, (size_t)p->w * p->h * 4 * sizeof *p->rects);
     if (p->rb_rects) memset(p->rb_rects, 0, (size_t)p->w * p->h * 4 * sizeof *p->rb_rects);
     p->rb_page = p->rb_old = p->rb_dir = nil, p->rb_scale = 0;
-    [p->ranges removeAllObjects];
+    [p->ranges removeAllObjects], la_clear(&lightmap_read_la);
     lightmap_dirty(p->dirty, 0, 0, (int)p->w, (int)p->h);
     lightmap_dirty(p->rb_dirty, 0, 0, (int)p->w, (int)p->h);
 }
@@ -9915,12 +13113,13 @@ static int lightmap_rebake_begin(struct lightmap_page *p, struct obj *tex)
         rebake_frame = frames;
         rebake_now = bl_rebake_get(1, env_rebake), rebake_gen_now = bl_rebake_gen();
         rebake_budget = 1 << 18;
-        bl_bake_world_frame();  // a bake running now takes only a small share of the GPU
     }
-    if (p->rb_gen != rebake_gen_now || p->rb_mode != env_rebake) lightmap_rebake_reset(p, rebake_gen_now);
+    if (p->rb_gen != rebake_gen_now || p->rb_mode != rebake_mode()) lightmap_rebake_reset(p, rebake_gen_now);
     const struct bl_rebake *rb = rebake_now;
-    if (!rb || rb->gen != p->rb_gen || (env_rebake && !rb->bake) || (!p->nsurfs && p->nfilled == p->nmatches))
-        return 1;
+    // no bake shipped for this map: the game's own lightmaps, as they are (with HDR on, its
+    // own samples still go in at full range)
+    if (rb && rb->gen == p->rb_gen && env_rebake && !rb->bake && !env_hdr) return 0;
+    if (!rb || rb->gen != p->rb_gen || (!p->nsurfs && p->nfilled == p->nmatches)) return 1;
     rebake_index(rb);
     if (!p->matched) p->matched = calloc((size_t)rb->world->nfaces, 1);
     for (int i = 0; i < p->nsurfs; i++) {
@@ -9957,7 +13156,7 @@ static void lightmap_rebake_note(struct lightmap_page *p, const uint16_t rect[4]
 // 0: the page as the game has it; 1: rebaked; 2: rebaked, past white (HDR).
 static int lightmap_rebaked(struct lightmap_page *p)
 {
-    if (!(env_rebake || env_hdr) || !p->nfilled || p->rb_gen != rebake_gen_now || p->rb_mode != env_rebake || !p->rb_page)
+    if (!(env_rebake || env_hdr) || !p->nfilled || p->rb_gen != rebake_gen_now || p->rb_mode != rebake_mode() || !p->rb_page)
         return 0;
     return env_hdr ? 2 : 1;
 }
@@ -10067,9 +13266,7 @@ static struct lightmap_page *lightmap_for(struct d3d_state *s, struct element *e
         tex = t, stages |= 1u << i, bumped |= kind == 2;
     }
     if (!stages) return NULL;
-    if (!lightmap_pages) lightmap_pages = [NSMutableDictionary new];
-    NSValue *pk = [NSValue valueWithPointer:tex];
-    struct lightmap_page *p = [lightmap_pages[pk] pointerValue];
+    struct lightmap_page *p = lightmap_page_of(tex);
     if (!p) {
         p = calloc(1, sizeof *p);
         p->w = tex->width, p->h = tex->height;
@@ -10078,7 +13275,7 @@ static struct lightmap_page *lightmap_for(struct d3d_state *s, struct element *e
         p->rb_dirty[0] = p->w, p->rb_dirty[1] = p->h;
         p->rb_gen = -1;
         p->ranges = [NSMutableSet new];
-        lightmap_pages[pk] = [NSValue valueWithPointer:p];
+        tex->lightmap = p, lightmap_npages++;
     }
     lightmap_stages = stages;
     int rec = lightmap_rebake_begin(p, tex);
@@ -10116,10 +13313,27 @@ static struct lightmap_page *lightmap_for(struct d3d_state *s, struct element *e
     // Dynamic buffers are known by the coordinates read from them instead (below).
     int dynamic = (v->usage & 0x200) || v->rewrites >= 8 || (ibo->usage & 0x200);  // D3DUSAGE_DYNAMIC
     NSData *kd = nil;
+    struct { struct lightmap_page *p; __typeof__(key) k; } lk;
     if (!dynamic) {
         for (int i = 0; i < 8; i++) key.sample[i] = IDX((uint32_t)i * (ni - 1) / 7);
+        memset(&lk, 0, sizeof lk), lk.p = p, lk.k = key;
+        void *seen;
+        if (la_get(&lightmap_read_la, &lk, sizeof lk, &seen)) return p;
         kd = [NSData dataWithBytes:&key length:sizeof key];
-        if ([p->ranges containsObject:kd]) return p;
+        if ([p->ranges containsObject:kd]) {
+            la_put(&lightmap_read_la, &lk, sizeof lk, p);
+            return p;
+        }
+    }
+
+    // Source draws the map's own unmoving vertices through a dynamic index buffer, the same
+    // indices frame after frame: those are known by the indices, with nothing read or copied.
+    int by_index = dynamic && !(v->usage & 0x200) && v->rewrites < 8;
+    if (by_index) {
+        memset(&lk, 0, sizeof lk), lk.p = p, lk.k = key;
+        lk.k.ib = bytes_hash(ip, (size_t)ni * isz), lk.k.start = is32;
+        void *seen;
+        if (la_get(&lightmap_read_la, &lk, sizeof lk, &seen)) return p;
     }
 
     // Corners joined within a triangle and where their lightmap coordinates are the same.
@@ -10150,11 +13364,13 @@ static struct lightmap_page *lightmap_for(struct d3d_state *s, struct element *e
         kd = [NSData dataWithBytes:&ck length:sizeof ck];
         if ([p->ranges containsObject:kd]) {
             free(uv), free(dv), free(pos), free(up), free(corner);
+            if (by_index) la_put(&lightmap_read_la, &lk, sizeof lk, p);
             return p;
         }
     }
-    if (p->ranges.count >= LIGHTMAP_MAX_RANGES) [p->ranges removeAllObjects];
+    if (p->ranges.count >= LIGHTMAP_MAX_RANGES) [p->ranges removeAllObjects], la_clear(&lightmap_read_la);
     [p->ranges addObject:kd];
+    if (!dynamic || by_index) la_put(&lightmap_read_la, &lk, sizeof lk, p);
     lightmap_reads++;
     qsort(corner, n, sizeof *corner, lightmap_corner_cmp);
     for (uint32_t i = 1; i < n; i++)
@@ -10248,6 +13464,7 @@ struct prop_swap {
 };
 static struct prop_swap *prop_swap;  // the draw's, while d3d_render_draw draws it
 static NSMutableDictionary<NSData *, NSValue *> *prop_swaps;
+static struct lookaside prop_la;  // in front of prop_swaps
 static size_t prop_bytes;  // all of them, held to PROP_MAX_BYTES
 #define PROP_MAX_BYTES ((size_t)768 << 20)
 
@@ -10298,15 +13515,19 @@ static struct prop_swap *prop_swap_for(struct d3d_state *s, struct element *el, 
     // in the key stands for its contents.
     for (int i = 0; i < 16; i++) key.sample[i] = IDX((uint32_t)i * (ni - 1) / 15);
     key.ib = ibo->serial, key.start = start, key.count = count, key.base = base_vertex, key.split = env_tess;
+    void *seen;
+    if (la_get(&prop_la, &key, sizeof key, &seen)) return ((struct prop_swap *)seen)->nidx ? seen : NULL;
     NSData *kd = [NSData dataWithBytes:&key length:sizeof key];
     if (!prop_swaps) prop_swaps = [NSMutableDictionary new];
     NSValue *hit = prop_swaps[kd];
     if (hit) {
         struct prop_swap *p = hit.pointerValue;
+        la_put(&prop_la, &key, sizeof key, p);
         return p->nidx ? p : NULL;
     }
     struct prop_swap *p = calloc(1, sizeof *p);
     prop_swaps[kd] = [NSValue valueWithPointer:p];
+    la_put(&prop_la, &key, sizeof key, p);
     uint32_t *idx = malloc(sizeof *idx * ni);
     if (!idx) return NULL;
     for (uint32_t i = 0; i < ni; i++) idx[i] = (uint32_t)(base_vertex + (int32_t)IDX(i));
@@ -10349,6 +13570,7 @@ static struct prop_swap *prop_swap_for(struct d3d_state *s, struct element *el, 
 // range, of static buffers only (the game rewrites dynamic ones every frame), and only
 // for draws of a listed mesh's size; NULL for anything else.
 static NSMutableDictionary<NSData *, NSValue *> *remodel_swaps;
+static struct lookaside remodel_la;  // in front of remodel_swaps
 
 static struct prop_swap *remodel_swap_for(struct d3d_state *s, struct element *el, int nel, uint32_t start,
                                           uint32_t count, int32_t base_vertex)
@@ -10375,15 +13597,19 @@ static struct prop_swap *remodel_swap_for(struct d3d_state *s, struct element *e
 #define IDX(i) (is32 ? ((const uint32_t *)ip)[i] : ((const uint16_t *)ip)[i])
     for (int i = 0; i < 16; i++) key.sample[i] = IDX((uint32_t)i * (ni - 1) / 15);  // as prop_swap_for
     key.ib = ibo->serial, key.start = start, key.count = count, key.base = base_vertex;
+    void *seen;
+    if (la_get(&remodel_la, &key, sizeof key, &seen)) return ((struct prop_swap *)seen)->nidx ? seen : NULL;
     NSData *kd = [NSData dataWithBytes:&key length:sizeof key];
     if (!remodel_swaps) remodel_swaps = [NSMutableDictionary new];
     NSValue *hit = remodel_swaps[kd];
     if (hit) {
         struct prop_swap *p = hit.pointerValue;
+        la_put(&remodel_la, &key, sizeof key, p);
         return p->nidx ? p : NULL;
     }
     struct prop_swap *p = calloc(1, sizeof *p);
     remodel_swaps[kd] = [NSValue valueWithPointer:p];
+    la_put(&remodel_la, &key, sizeof key, p);
     uint32_t *idx = malloc(sizeof *idx * ni);
     if (!idx) return NULL;
     for (uint32_t i = 0; i < ni; i++) idx[i] = (uint32_t)(base_vertex + (int32_t)IDX(i));
@@ -10425,6 +13651,7 @@ static struct prop_swap *remodel_swap_for(struct d3d_state *s, struct element *e
 // keys listed (draws of 2 or 4 triangles are most sprites, decals and particles, whose
 // points change all the time).
 static NSMutableDictionary<NSData *, NSValue *> *brush_swaps;
+static struct lookaside brush_la;  // in front of brush_swaps
 
 static struct prop_swap *brush_swap_for(struct d3d_state *s, struct element *el, int nel, uint32_t start,
                                         uint32_t count, int32_t base_vertex)
@@ -10461,15 +13688,19 @@ static struct prop_swap *brush_swap_for(struct d3d_state *s, struct element *el,
     key.count = count, key.nel = (uint32_t)nel;
     memcpy(key.stride, in.stride, sizeof key.stride);
     memcpy(key.el, pel, sizeof *pel * (size_t)nel);
+    void *seen;
+    if (la_get(&brush_la, &key, sizeof key, &seen)) return ((struct prop_swap *)seen)->nidx ? seen : NULL;
     NSData *kd = [NSData dataWithBytes:&key length:sizeof key];
     if (!brush_swaps) brush_swaps = [NSMutableDictionary new];
     NSValue *hit = brush_swaps[kd];
     if (hit) {
         struct prop_swap *p = hit.pointerValue;
+        la_put(&brush_la, &key, sizeof key, p);
         return p->nidx ? p : NULL;
     }
     struct prop_swap *p = calloc(1, sizeof *p);
     brush_swaps[kd] = [NSValue valueWithPointer:p];
+    la_put(&brush_la, &key, sizeof key, p);
     struct prop_out o;
     char name[256];
     if (prop_remodel_brush(&in, &o, name, sizeof name)) {
@@ -10488,6 +13719,261 @@ static struct prop_swap *brush_swap_for(struct d3d_state *s, struct element *el,
     return p->nidx ? p : NULL;
 }
 
+// A map's faces remodelled one by one (prop_remodel_faces, tools/brush_arches.py: the
+// Asylum's arches): any draw with a texture some remodelled faces use is looked at, its
+// faces found by the vertices they share and keyed by their points, and the remodelled ones
+// swapped, the rest kept. The world's indices are written anew as it is seen, so a draw is
+// known by its buffers, range and a hash of its indices; one per set of faces drawn, all let
+// go past FACE_SWAPS_MAX.
+static void prop_swap_release(struct prop_swap *p, size_t *bytes);
+static NSMutableDictionary<NSData *, NSValue *> *face_swaps;
+static struct lookaside face_la;  // in front of face_swaps
+#define FACE_SWAPS_MAX 512
+
+static struct prop_swap *face_swap_for(struct d3d_state *s, struct element *el, int nel, uint32_t start,
+                                       uint32_t count, int32_t base_vertex)
+{
+    if (env_remodel_off || !s->indices || nel > 32 || !count) return NULL;
+    int any = 0;
+    for (int i = 0; i < 8 && !any; i++) any = s->texture[i] && s->texture[i]->type == OBJ_TEXTURE && s->texture[i]->faces;
+    if (!any) return NULL;
+    struct prop_elem pel[32];
+    struct {
+        uint64_t vb[16], ib, ihash;
+        uint32_t off[16], stride[16], rewrites[16], start, count, nel;
+        int32_t base;
+        struct prop_elem el[32];
+    } key;
+    memset(&key, 0, sizeof key);
+    struct prop_in in = {.el = pel, .nel = nel, .ntris = count};
+    for (int i = 0; i < nel; i++) {
+        int b = el[i].stream;
+        if (b >= 16) return NULL;
+        pel[i] = (struct prop_elem){el[i].stream, el[i].offset, el[i].type, el[i].usage, el[i].index};
+        struct obj *v = s->stream[b];
+        uint32_t off = s->stream_offset[b], st = s->stream_stride[b];
+        if (!v || !v->mem || !st) return NULL;
+        in.data[b] = (const uint8_t *)bl_g2h(v->mem) + off;
+        in.stride[b] = st, in.nverts[b] = v->size > off ? (v->size - off) / st : 0;
+        key.vb[b] = v->serial, key.off[b] = off, key.stride[b] = st, key.rewrites[b] = (uint32_t)v->rewrites;
+    }
+    struct obj *ibo = s->indices;
+    int is32 = ibo->format == 102;  // D3DFMT_INDEX32
+    uint32_t isz = is32 ? 4 : 2, ni = count * 3;
+    if (!ibo->mem || (uint64_t)start * isz + (uint64_t)ni * isz > ibo->size) return NULL;
+    const uint8_t *ip = (const uint8_t *)bl_g2h(ibo->mem) + (size_t)start * isz;
+    key.ib = ibo->serial, key.ihash = bytes_hash(ip, (size_t)ni * isz);
+    key.start = start, key.count = count, key.nel = (uint32_t)nel, key.base = base_vertex;
+    memcpy(key.el, pel, sizeof *pel * (size_t)nel);
+    void *seen;
+    if (la_get(&face_la, &key, sizeof key, &seen)) return ((struct prop_swap *)seen)->nidx ? seen : NULL;
+    NSData *kd = [NSData dataWithBytes:&key length:sizeof key];
+    if (!face_swaps) face_swaps = [NSMutableDictionary new];
+    NSValue *hit = face_swaps[kd];
+    if (hit) {
+        struct prop_swap *p = hit.pointerValue;
+        la_put(&face_la, &key, sizeof key, p);
+        return p->nidx ? p : NULL;
+    }
+    if (face_swaps.count >= FACE_SWAPS_MAX) {
+        for (NSData *k in face_swaps) prop_swap_release(face_swaps[k].pointerValue, NULL);
+        [face_swaps removeAllObjects];
+        la_clear(&face_la);
+    }
+    uint32_t *idx = malloc(sizeof *idx * ni);
+    if (!idx) return NULL;
+    for (uint32_t i = 0; i < ni; i++)
+        idx[i] = (uint32_t)(base_vertex + (int32_t)(is32 ? ((const uint32_t *)ip)[i] : ((const uint16_t *)ip)[i]));
+    in.idx = idx;
+    struct prop_swap *p = calloc(1, sizeof *p);
+    face_swaps[kd] = [NSValue valueWithPointer:p];
+    la_put(&face_la, &key, sizeof key, p);
+    struct prop_out o;
+    char name[256];
+    uint32_t swapped;
+    if (prop_remodel_faces(&in, &o, name, sizeof name, &swapped)) {
+        for (int b = 0; b < 16; b++)
+            if (o.data[b])
+                p->vb[b] = [mtl newBufferWithBytes:o.data[b] length:(NSUInteger)o.nverts * in.stride[b]
+                                           options:MTLResourceStorageModeShared];
+        p->ib = [mtl newBufferWithBytes:o.idx length:(NSUInteger)o.nidx * 4 options:MTLResourceStorageModeShared];
+        p->nidx = o.nidx;
+        static NSMutableSet *logged;
+        if (!logged) logged = [NSMutableSet set];
+        if (![logged containsObject:@(name)]) {
+            [logged addObject:@(name)];
+            fprintf(stderr, "[remodel] %s and %u more faces swapped in a %u-triangle draw, drawn as %u\n", name,
+                    swapped - 1, count, o.nidx / 3);
+        }
+    }
+    free(idx);
+    prop_smooth_free(&o);
+    return p->nidx ? p : NULL;
+}
+
+// The texture drawn, by the game's name (lookalike models share parts and differ in it), or NULL.
+static const char *ue_texture_name(struct d3d_state *s)
+{
+    struct obj *t0 = s->texture[0];
+    if (!t0 || t0->type != OBJ_TEXTURE || !t0->subs[0] || !t0->subs[0]->mem) return NULL;
+    return t0->tex_name ? t0->tex_name
+                        : bl_tex_name(t0->width, t0->height, t0->format, bl_g2h(t0->subs[0]->mem), t0->subs[0]->pitch);
+}
+
+// A draw's vertices and triangles as ue_scene.c reads them (pel and in filled), from its
+// buffers as they are now; the vertex numbers (malloc'd, base vertex added), or NULL.
+static uint32_t *ue_draw_in(struct d3d_state *s, struct element *el, int nel, uint32_t start, uint32_t count,
+                            int32_t base_vertex, struct prop_elem *pel, struct prop_in *in)
+{
+    struct obj *ibo = s->indices;
+    if (!ibo || !ibo->mem || nel > 32) return NULL;
+    memset(in, 0, sizeof *in);
+    for (int i = 0; i < nel; i++) {
+        int b = el[i].stream;
+        if (b >= 16) return NULL;
+        pel[i] = (struct prop_elem){el[i].stream, el[i].offset, el[i].type, el[i].usage, el[i].index};
+        struct obj *v = s->stream[b];
+        if (!v || !v->mem || !s->stream_stride[b]) return NULL;
+        uint32_t off = s->stream_offset[b], st = s->stream_stride[b];
+        in->data[b] = (const uint8_t *)bl_g2h(v->mem) + off;
+        in->stride[b] = st, in->nverts[b] = v->size > off ? (v->size - off) / st : 0;
+    }
+    int is32 = ibo->format == 102;  // D3DFMT_INDEX32
+    uint32_t isz = is32 ? 4 : 2, ni = count * 3;
+    if ((uint64_t)start * isz + (uint64_t)ni * isz > ibo->size) return NULL;
+    const uint8_t *ip = (const uint8_t *)bl_g2h(ibo->mem) + (size_t)start * isz;
+    uint32_t *idx = malloc(sizeof *idx * (ni ? ni : 1));
+    if (!idx) return NULL;
+    for (uint32_t i = 0; i < ni; i++)
+        idx[i] = (uint32_t)(base_vertex + (int32_t)(is32 ? ((const uint32_t *)ip)[i] : ((const uint16_t *)ip)[i]));
+    in->el = pel, in->nel = nel, in->idx = idx, in->ntris = count;
+    return idx;
+}
+
+// A strip of a material drawn as a face (ue_scene_streamed): its vertices for Unreal too.
+static void ue_face_capture(struct d3d_state *s, struct element *el, int nel, uint32_t start, uint32_t count,
+                            int32_t base_vertex, int strip, int run)
+{
+    struct prop_elem pel[32];
+    struct prop_in in;
+    uint32_t *idx = ue_draw_in(s, el, nel, start, count, base_vertex, pel, &in);
+    if (!idx) return;
+    ue_scene_face(strip, run, &in, (const uint32_t (*)[4])s->vs_f);
+    free(idx);
+}
+
+// Whether a draw from dynamic buffers is a model's face (ue_scene.h), which is Unreal's to draw
+// then: noted when drawn into the picture.
+static int ue_face_for(struct d3d_state *s, struct element *el, int nel, uint32_t start, uint32_t count,
+                       int32_t base_vertex)
+{
+    if (!s->indices || nel > 32 || count < 8 || !ue_scene_listed(count)) return 0;
+    int dynamic = (s->indices->usage & 0x200) != 0;
+    for (int i = 0; i < nel && !dynamic; i++) {
+        struct obj *v = el[i].stream < 16 ? s->stream[el[i].stream] : NULL;
+        dynamic = v && ((v->usage & 0x200) || v->rewrites >= 8);
+    }
+    struct obj *t0 = s->texture[0];  // a face's texture is one the game names when it is uploaded
+    const char *tex = dynamic && t0 && t0->type == OBJ_TEXTURE ? t0->tex_name : NULL;
+    if (!tex) return 0;
+    struct prop_elem pel[32];
+    struct prop_in in;
+    uint32_t *idx = ue_draw_in(s, el, nel, start, count, base_vertex, pel, &in);
+    if (!idx) return 0;
+    int strip = ue_scene_dynamic_strip(&in, tex);
+    if (strip >= 0 && s->render_target[0] == s->back_buffer) ue_scene_face(strip, -1, &in, (const uint32_t (*)[4])s->vs_f);
+    free(idx);
+    return strip >= 0;
+}
+
+// BL_UE_PLAY=1: which strip of which model a draw is (ue_scene.c), for Unreal to draw the
+// model instead. Looked up once per vertex and index range, of static buffers only, and
+// only for draws of a listed strip's size; -1 for anything else.
+static NSMutableDictionary<NSData *, NSNumber *> *ue_strips;
+static struct lookaside ue_strip_la;  // in front of ue_strips
+
+static int ue_strip_for(struct d3d_state *s, struct element *el, int nel, uint32_t start, uint32_t count,
+                        int32_t base_vertex)
+{
+    if (!s->indices || (s->indices->usage & 0x200) || nel > 32 || !ue_scene_listed(count)) return -1;
+    struct prop_elem pel[32];
+    struct prop_key key;
+    memset(&key, 0, sizeof key);
+    for (int i = 0; i < nel; i++) {
+        int b = el[i].stream;
+        if (b >= 16) return -1;
+        pel[i] = (struct prop_elem){el[i].stream, el[i].offset, el[i].type, el[i].usage, el[i].index};
+        struct obj *v = s->stream[b];
+        if (!v || !v->mem || (v->usage & 0x200) || v->rewrites >= 8 || v->dirty || !s->stream_stride[b]) return -1;
+        key.vb[b] = v->serial, key.off[b] = s->stream_offset[b], key.stride[b] = s->stream_stride[b];
+        key.rewrites[b] = (uint32_t)v->rewrites;
+    }
+    struct obj *ibo = s->indices;
+    int is32 = ibo->format == 102;  // D3DFMT_INDEX32
+    uint32_t isz = is32 ? 4 : 2, ni = count * 3;
+    if (!ibo->mem || (uint64_t)start * isz + (uint64_t)ni * isz > ibo->size) return -1;
+    const uint8_t *ip = (const uint8_t *)bl_g2h(ibo->mem) + (size_t)start * isz;
+#define IDX(i) (is32 ? ((const uint32_t *)ip)[i] : ((const uint16_t *)ip)[i])
+    for (int i = 0; i < 16; i++) key.sample[i] = IDX((uint32_t)i * (ni - 1) / 15);  // as prop_swap_for
+    key.ib = ibo->serial, key.start = start, key.count = count, key.base = base_vertex;
+    void *seen;
+    if (la_get(&ue_strip_la, &key, sizeof key, &seen)) return (int)(intptr_t)seen - 1;
+    NSData *kd = [NSData dataWithBytes:&key length:sizeof key];
+    if (!ue_strips) ue_strips = [NSMutableDictionary new];
+    NSNumber *hit = ue_strips[kd];
+    if (hit) {
+        la_put(&ue_strip_la, &key, sizeof key, (void *)(intptr_t)(hit.intValue + 1));
+        return hit.intValue;
+    }
+    uint32_t *idx = malloc(sizeof *idx * ni);
+    if (!idx) return -1;
+    for (uint32_t i = 0; i < ni; i++) idx[i] = (uint32_t)(base_vertex + (int32_t)IDX(i));
+#undef IDX
+    struct prop_in in = {.el = pel, .nel = nel, .idx = idx, .ntris = count};
+    for (int i = 0; i < nel; i++) {
+        int b = el[i].stream;
+        struct obj *v = s->stream[b];
+        uint32_t off = s->stream_offset[b], st = s->stream_stride[b];
+        in.data[b] = (const uint8_t *)bl_g2h(v->mem) + off;
+        in.stride[b] = st, in.nverts[b] = v->size > off ? (v->size - off) / st : 0;
+    }
+    int strip = ue_scene_strip(&in, ue_texture_name(s));
+    free(idx);
+    ue_strips[kd] = @(strip);
+    la_put(&ue_strip_la, &key, sizeof key, (void *)(intptr_t)(strip + 1));
+    return strip;
+}
+
+// And which brush entity (a door, a lift) a lightmapped draw is (ue_scene.c), or -1: read
+// from its first triangle each time, as the game builds a brush model's draws anew each frame.
+static int ue_brush_for(struct d3d_state *s, struct element *el, int nel, uint32_t start, int32_t base_vertex)
+{
+    int lightmapped = 0;
+    for (int i = 0; i < nel; i++) lightmapped |= el[i].usage == 5 && el[i].index > 0;
+    if (!lightmapped || !s->indices || !s->indices->mem || nel > 32) return -1;
+    struct prop_elem pel[32];
+    struct prop_in in = {.el = pel, .nel = nel, .ntris = 1};
+    for (int i = 0; i < nel; i++) {
+        int b = el[i].stream;
+        if (b >= 16) return -1;
+        pel[i] = (struct prop_elem){el[i].stream, el[i].offset, el[i].type, el[i].usage, el[i].index};
+        struct obj *v = s->stream[b];
+        if (!v || !v->mem || !s->stream_stride[b]) return -1;
+        uint32_t off = s->stream_offset[b], st = s->stream_stride[b];
+        in.data[b] = (const uint8_t *)bl_g2h(v->mem) + off;
+        in.stride[b] = st, in.nverts[b] = v->size > off ? (v->size - off) / st : 0;
+    }
+    struct obj *ibo = s->indices;
+    int is32 = ibo->format == 102;  // D3DFMT_INDEX32
+    uint32_t isz = is32 ? 4 : 2, idx[3];
+    if ((uint64_t)start * isz + 3 * isz > ibo->size) return -1;
+    const uint8_t *ip = (const uint8_t *)bl_g2h(ibo->mem) + (size_t)start * isz;
+    for (int i = 0; i < 3; i++)
+        idx[i] = (uint32_t)(base_vertex + (int32_t)(is32 ? ((const uint32_t *)ip)[i] : ((const uint16_t *)ip)[i]));
+    in.idx = idx;
+    return ue_scene_brush(&in, (const uint32_t (*)[4])s->vs_f);
+}
+
 // Characters remodelled (char_remodel.c): a skinned draw whose texture has a rebuild made
 // for it (tex_detail.m bl_detail_body), drawn as the rebuild in any pass. Made once per
 // draw (its static buffers, range and texture); NULL for anything else, and a swap with
@@ -10497,6 +13983,7 @@ struct char_key {
     uint64_t tex;
 };
 static NSMutableDictionary<NSData *, NSValue *> *char_swaps;
+static struct lookaside char_la;  // in front of char_swaps
 
 static struct prop_swap *char_swap_for(struct d3d_state *s, struct element *el, int nel, uint32_t start,
                                        uint32_t count, int32_t base_vertex)
@@ -10529,11 +14016,17 @@ static struct prop_swap *char_swap_for(struct d3d_state *s, struct element *el, 
     for (int i = 0; i < 16; i++) key.p.sample[i] = IDX((uint32_t)i * (ni - 1) / 15);  // as prop_swap_for
     key.p.ib = ibo->serial, key.p.start = start, key.p.count = count, key.p.base = base_vertex;
     key.tex = t0->serial;
+    void *seen;
+    if (la_get(&char_la, &key, sizeof key, &seen)) return seen;
     NSData *kd = [NSData dataWithBytes:&key length:sizeof key];
     if (!char_swaps) char_swaps = [NSMutableDictionary new];
     NSValue *hit = char_swaps[kd];
-    if (hit) return hit.pointerValue;
+    if (hit) {
+        la_put(&char_la, &key, sizeof key, hit.pointerValue);
+        return hit.pointerValue;
+    }
     char_swaps[kd] = [NSValue valueWithPointer:NULL];
+    la_put(&char_la, &key, sizeof key, NULL);
     id<MTLTexture> color;
     detail_normal_timed(mtl, t0->serial, 0, t0->fills, t0->width, t0->height, t0->format, bl_g2h(t0->subs[0]->mem), t0->subs[0]->pitch,
                         &color);
@@ -10565,6 +14058,7 @@ static struct prop_swap *char_swap_for(struct d3d_state *s, struct element *el, 
         }
         p->nidx = o.nidx;
         char_swaps[kd] = [NSValue valueWithPointer:p];
+        la_put(&char_la, &key, sizeof key, p);
     }
     free(idx);
     prop_smooth_free(&o);
@@ -10593,10 +14087,17 @@ static void swaps_forget(void)
     }
     for (NSData *kd in gone) {
         struct hair_swap *hs = hair_swaps[kd].pointerValue;
-        if (hs) hs->vb = hs->ib = hs->base_ib = hs->strand = hs->cap = hs->col = hs->base_vb = nil, hs->tex = hs->base_tex = nil, free(hs);
+        if (hs) {
+            for (int i = 0; i < hair_ncaps; i++)
+                if (hair_caps[i].hs == hs) hair_caps[i].hs = NULL;
+            hsim_free(hs->sim), free(hs->rest), free(hs->scalp);
+            hs->vb = hs->ib = hs->base_ib = hs->strand = hs->cap = hs->col = hs->base_vb = hs->own_ib = nil, hs->own_vb = hs->sway_buf = hs->sway_st = nil, hs->tex = hs->base_tex = nil, free(hs);
+        }
         [hair_swaps removeObjectForKey:kd];
     }
+    if (gone.count) la_clear(&hair_la);
     NSMutableDictionary<NSData *, NSValue *> *props[3] = {prop_swaps, remodel_swaps, char_swaps};
+    struct lookaside *las[3] = {&prop_la, &remodel_la, &char_la};
     for (int d = 0; d < 3; d++) {
         [gone removeAllObjects];
         for (NSData *kd in props[d]) {
@@ -10609,6 +14110,7 @@ static void swaps_forget(void)
             prop_swap_release(props[d][kd].pointerValue, d == 0 ? &prop_bytes : NULL);
             [props[d] removeObjectForKey:kd];
         }
+        if (gone.count) la_clear(las[d]);
     }
     [dead_buffers removeAllObjects];
 }
@@ -10656,7 +14158,6 @@ static void state_refs(struct d3d_state *s, uint32_t (*f)(struct obj *))
     if (held) state_refs(&s, obj_release);
 }
 @end
-static NSMutableArray<BLRainDraw *> *rain_held;
 static int rain_drawn, rain_lit, rain_dropped;  // frames of the last 100 (logged from present)
 
 // The falling drop's picture (particles/dropletfast) is 5x25 texels of the rain sheet,
@@ -10670,33 +14171,47 @@ static int rain_drawn, rain_lit, rain_dropped;  // frames of the last 100 (logge
 // (ps_rain_light) it is the drop.
 static id<MTLTexture> rain_sheet_hires(struct obj *sheet)
 {
-    enum { K = 4 };
+    enum { K = 4, KEPT = 4 };
     uint32_t sw = sheet->width, sh = sheet->height, w = sw * K, h = sh * K, pitch = sheet->subs[0]->pitch;
     const uint8_t *src = bl_g2h(sheet->subs[0]->mem);
-    float *f = malloc((size_t)w * h * 4 * sizeof *f);
+    // The game packs its sheets afresh as particle systems come and go, often to the same
+    // pixels: the last few copies are kept by what the sheet holds and where its drop is.
+    static uint64_t kept_key[KEPT];
+    static id<MTLTexture> kept[KEPT];
+    static int kept_next;
+    uint64_t key = bl_tex_key(sw, sh, sheet->format, src, pitch) ^
+                   ((uint64_t)sheet->rain_drop[0] << 40 | (uint64_t)sheet->rain_drop[1] << 20 | sheet->rain_flip) * 0x9e3779b97f4a7c15ull;
+    for (int i = 0; i < KEPT; i++)
+        if (kept[i] && kept_key[i] == key) return kept[i];
+    float *f = malloc((size_t)w * h * 4 * sizeof *f), *g = malloc((size_t)w * h * sizeof *g);
     uint8_t *px = malloc((size_t)w * h * 4);
-    if (!f || !px) return free(f), free(px), nil;
-    for (uint32_t y = 0; y < h; y++)  // the sheet, brought up smoothly (BGRA as it is)
+    if (!f || !g || !px) return free(f), free(g), free(px), nil;
+    // Row by row across the cores; each level is worked out exactly as one pass would.
+    dispatch_apply(h, DISPATCH_APPLY_AUTO, ^(size_t y) {  // the sheet, brought up smoothly (BGRA as it is)
+        float fy = fmaxf((y + 0.5f) / K - 0.5f, 0);
+        uint32_t y0 = (uint32_t)fy, y1 = y0 + 1 < sh ? y0 + 1 : y0;
+        float ay = fy - y0;
         for (uint32_t x = 0; x < w; x++) {
-            float fx = fmaxf((x + 0.5f) / K - 0.5f, 0), fy = fmaxf((y + 0.5f) / K - 0.5f, 0);
-            uint32_t x0 = (uint32_t)fx, y0 = (uint32_t)fy, x1 = x0 + 1 < sw ? x0 + 1 : x0, y1 = y0 + 1 < sh ? y0 + 1 : y0;
-            float ax = fx - x0, ay = fy - y0;
+            float fx = fmaxf((x + 0.5f) / K - 0.5f, 0);
+            uint32_t x0 = (uint32_t)fx, x1 = x0 + 1 < sw ? x0 + 1 : x0;
+            float ax = fx - x0;
             for (int c = 0; c < 4; c++) {
                 float t0 = src[y0 * pitch + x0 * 4 + c] * (1 - ax) + src[y0 * pitch + x1 * 4 + c] * ax;
                 float t1 = src[y1 * pitch + x0 * 4 + c] * (1 - ax) + src[y1 * pitch + x1 * 4 + c] * ax;
                 f[((size_t)y * w + x) * 4 + c] = (t0 * (1 - ay) + t1 * ay) / 255;
             }
         }
+    });
     uint32_t dx0 = sheet->rain_drop[0] * K, dy0 = sheet->rain_drop[1] * K, dw = sheet->rain_drop[2] * K, dh = sheet->rain_drop[3] * K;
     for (uint32_t j = 0; j < dh; j++)  // the finer drop in the drop's place
         for (uint32_t i = 0; i < dw; i++) {
             float v = (j + 0.5f) / dh, dx = (i + 0.5f) / dw - 0.5f, sg = RAIN_SIGMA;
             float in = fminf(v / 0.55f, 1), out = fminf(fmaxf((v - 0.8f) / 0.2f, 0), 1);
             float a = in * in * (3 - 2 * in) * (1 - out * out * (3 - 2 * out));
-            float across = expf(-dx * dx / (2 * sg * sg)), g = 0.45f + 0.25f * v;
+            float across = expf(-dx * dx / (2 * sg * sg)), gl = 0.45f + 0.25f * v;
             uint32_t y = dy0 + (sheet->rain_flip ? dh - 1 - j : j);
             float *o = f + ((size_t)y * w + dx0 + i) * 4;
-            o[0] = 0, o[1] = o[2] = g * a * across, o[3] = a * across;  // no blue: the rain shader's mark of a drop
+            o[0] = 0, o[1] = o[2] = gl * a * across, o[3] = a * across;  // no blue: the rain shader's mark of a drop
         }
     uint32_t levels = 1;
     while ((w >> levels) || (h >> levels)) levels++;
@@ -10706,19 +14221,24 @@ static id<MTLTexture> rain_sheet_hires(struct obj *sheet)
     d.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> t = [mtl newTextureWithDescriptor:d];
     for (uint32_t l = 0; l < levels && t; l++) {
-        for (size_t i = 0; i < (size_t)w * h * 4; i++) px[i] = (uint8_t)lroundf(fminf(fmaxf(f[i], 0), 1) * 255);
+        uint32_t lw = w, lh = h, nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        float *cf = f, *nf = g;
+        dispatch_apply(lh, DISPATCH_APPLY_AUTO, ^(size_t y) {
+            for (size_t i = y * lw * 4; i < (y + 1) * lw * 4; i++) px[i] = (uint8_t)lroundf(fminf(fmaxf(cf[i], 0), 1) * 255);
+        });
         [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:l withBytes:px bytesPerRow:w * 4];
-        uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;  // the next level: 2x2 averages, packed in place
-        for (uint32_t y = 0; y < nh; y++)
+        dispatch_apply(nh, DISPATCH_APPLY_AUTO, ^(size_t y) {  // the next level: 2x2 averages, into the other buffer
             for (uint32_t x = 0; x < nw; x++)
                 for (int c = 0; c < 4; c++) {
-                    uint32_t x0 = 2 * x, y0 = 2 * y, x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
-                    f[((size_t)y * nw + x) * 4 + c] = (f[((size_t)y0 * w + x0) * 4 + c] + f[((size_t)y0 * w + x1) * 4 + c] +
-                                                       f[((size_t)y1 * w + x0) * 4 + c] + f[((size_t)y1 * w + x1) * 4 + c]) / 4;
+                    uint32_t x0 = 2 * x, y0 = 2 * (uint32_t)y, x1 = x0 + 1 < lw ? x0 + 1 : x0, y1 = y0 + 1 < lh ? y0 + 1 : y0;
+                    nf[((size_t)y * nw + x) * 4 + c] = (cf[((size_t)y0 * lw + x0) * 4 + c] + cf[((size_t)y0 * lw + x1) * 4 + c] +
+                                                        cf[((size_t)y1 * lw + x0) * 4 + c] + cf[((size_t)y1 * lw + x1) * 4 + c]) / 4;
                 }
-        w = nw, h = nh;
+        });
+        f = nf, g = cf, w = nw, h = nh;
     }
-    free(f), free(px);
+    free(f), free(g), free(px);
+    if (t) kept_key[kept_next] = key, kept[kept_next] = t, kept_next = (kept_next + 1) % KEPT;
     return t;
 }
 
@@ -10804,9 +14324,12 @@ static uint32_t rain_vary(struct obj *sheet, const struct element *el, int nel, 
     for (int b = 0; b < 16; b++)
         if (cp[b] && cp[b].length < (NSUInteger)nv * stride[b]) return 0;
     uint32_t ni = (uint32_t)(ix.length / isz);
+    uint8_t *ib = ix.mutableBytes;
     if (ni % 6) return 0;
-#define IX(i) (isz == 4 ? ((const uint32_t *)ix.bytes)[i] : ((const uint16_t *)ix.bytes)[i])
-#define AT(e, v) ((uint8_t *)cp[(e)->stream].mutableBytes + (size_t)(v) * stride[(e)->stream] + (e)->offset)
+#define IX(i) (isz == 4 ? ((const uint32_t *)ib)[i] : ((const uint16_t *)ib)[i])
+    uint8_t *vb[16] = {0};
+    for (int b = 0; b < 16; b++) vb[b] = cp[b] ? cp[b].mutableBytes : NULL;
+#define AT(e, v) (vb[(e)->stream] + (size_t)(v) * stride[(e)->stream] + (e)->offset)
     const float dx0 = sheet->rain_drop[0], dy0 = sheet->rain_drop[1], dw = sheet->rain_drop[2], dh = sheet->rain_drop[3];
     struct drop { uint32_t u[4], g; };  // its vertices, and its group of 6 indices
     uint32_t nq = ni / 6, ndrop = 0;
@@ -10835,7 +14358,12 @@ static uint32_t rain_vary(struct obj *sheet, const struct element *el, int nel, 
     }
     uint64_t room = isz == 2 ? 65536 - (uint64_t)min_index : UINT32_MAX - (uint64_t)min_index;
     int copies = (uint64_t)nv + (uint64_t)ndrop * RAIN_COPIES * 4 <= room ? RAIN_COPIES : 0;
-    uint32_t added = 0, nvn = nv;
+    uint32_t added = 0, nvn = nv, nin = ni;
+    if (copies) {  // room for every copy at once, trimmed to what was used at the end
+        for (int b = 0; b < 16; b++)
+            if (cp[b]) cp[b].length += (NSUInteger)ndrop * copies * 4 * stride[b], vb[b] = cp[b].mutableBytes;
+        ix.length += (NSUInteger)ndrop * copies * 6 * isz, ib = ix.mutableBytes;
+    }
     float sh = layer ? (float)layer.drawableSize.height : 0;
     for (uint32_t d = 0; d < ndrop; d++) {
         // its head (the fuller end) and tail
@@ -10872,23 +14400,17 @@ static uint32_t rain_vary(struct obj *sheet, const struct element *el, int nel, 
                 str *= 0.5f;
                 off[0] = 60 * (rain_rand(h, 8 * c + 4) - 0.5f), off[1] = 60 * (rain_rand(h, 8 * c + 5) - 0.5f);
                 off[2] = 120 * (rain_rand(h, 8 * c + 6) - 0.5f);
-                for (int b = 0; b < 16; b++) {  // its four vertices, as the drop's
-                    if (!cp[b]) continue;
-                    for (int j = 0; j < 4; j++) {  // through a copy: appending may move the bytes
-                        NSData *v = [cp[b] subdataWithRange:NSMakeRange((NSUInteger)q[d].u[j] * stride[b], stride[b])];
-                        [cp[b] appendData:v];
-                    }
-                }
+                for (int b = 0; b < 16; b++)  // its four vertices, as the drop's
+                    if (vb[b])
+                        for (int j = 0; j < 4; j++)
+                            memcpy(vb[b] + (size_t)(nvn + j) * stride[b], vb[b] + (size_t)q[d].u[j] * stride[b], stride[b]);
                 for (int j = 0; j < 4; j++) at[j] = nvn + (uint32_t)j;
                 for (int j = 0; j < 6; j++) {  // the drop's two triangles, on the copy's vertices
                     uint32_t v = IX(6 * q[d].g + j) - min_index, k = 0;
                     while (k < 3 && q[d].u[k] != v) k++;
                     uint32_t i = min_index + at[k];
-                    if (isz == 4) [ix appendBytes:&i length:4];
-                    else {
-                        uint16_t i16 = (uint16_t)i;
-                        [ix appendBytes:&i16 length:2];
-                    }
+                    if (isz == 4) ((uint32_t *)ib)[nin++] = i;
+                    else ((uint16_t *)ib)[nin++] = (uint16_t)i;
                 }
                 nvn += 4, added++;
             } else
@@ -10922,6 +14444,9 @@ static uint32_t rain_vary(struct obj *sheet, const struct element *el, int nel, 
     }
 #undef IX
 #undef AT
+    for (int b = 0; b < 16; b++)
+        if (cp[b]) cp[b].length = (NSUInteger)nvn * stride[b];
+    ix.length = (NSUInteger)nin * isz;
     free(q);
     LOG_ONCE("[metal] rain: %u drops varied, %u copies added\n", ndrop, added);
     return added;
@@ -11000,6 +14525,8 @@ static void rain_draw_held(void)
     rain_now = nil;
 }
 
+#include "planar_test.inc"  // planar reflections test
+
 void d3d_render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex, uint32_t min_index, uint32_t nverts,
                      uint32_t start, uint32_t count, int indexed, uint32_t unused0, uint32_t unused1)
 {
@@ -11011,13 +14538,37 @@ void d3d_render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex, ui
     if (indexed && type == 4) {
         struct element el[64];
         int nel = vertex_elements(s, el, 64);
+        // Unreal's play mode: a model's strip, or a brush entity's faces, are Unreal's to draw
+        // (where they are noted when drawn into the picture, not into shadows or reflections).
+        int strip = ue_play() ? ue_strip_for(s, el, nel, start, count, base_vertex) : -1;
+        if (strip >= 0) {
+            if (s->render_target[0] == s->back_buffer) {
+                int run = ue_scene_note(strip, (const uint32_t (*)[4])s->vs_f);
+                if (run >= 0 && ue_scene_streamed(strip)) ue_face_capture(s, el, nel, start, count, base_vertex, strip, run);
+            }
+            draws++, frame_draws++;
+            return;
+        }
+        if (ue_play() && ue_face_for(s, el, nel, start, count, base_vertex)) {  // a face, shaped by the game
+            draws++, frame_draws++;
+            return;
+        }
+        int brush = ue_play() ? ue_brush_for(s, el, nel, start, base_vertex) : -1;  // and a brush entity's
+        if (brush >= 0) {
+            if (s->render_target[0] == s->back_buffer) ue_scene_note_brush(brush, (const uint32_t (*)[4])s->vs_f);
+            draws++, frame_draws++;
+            return;
+        }
         hs = hair_swap_for(s, el, nel, start, count, base_vertex);
         if (!hs && (ps = char_swap_for(s, el, nel, start, count, base_vertex)) && !ps->nidx) {
             draws++, frame_draws++;  // a draw of a rebuilt character with none of it left
             return;
         }
-        // a door remodelled keeps the lighting pass of the flat door it stands for
+        // a door remodelled keeps the lighting pass of the flat door it stands for, and
+        // remodelled map faces that of the faces they stand for
         if (!hs && !ps && (ps = brush_swap_for(s, el, nel, start, count, base_vertex)))
+            lightmap_draw = lightmap_for(s, el, nel, start, count, base_vertex), draw_brush_remodelled = 1;
+        if (!hs && !ps && (ps = face_swap_for(s, el, nel, start, count, base_vertex)))
             lightmap_draw = lightmap_for(s, el, nel, start, count, base_vertex), draw_brush_remodelled = 1;
         if (!hs && !ps) ps = remodel_swap_for(s, el, nel, start, count, base_vertex);
         draw_remodelled = ps != NULL;
@@ -11049,6 +14600,14 @@ void d3d_render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex, ui
         rs[195] = bias[0], rs[175] = bias[1];
     } else if (hs->vb)
         render_draw(s, type, base_vertex, min_index, nverts, start, count, indexed);
+    // The game's own triangles kept as they were (Jeanette's fringe): its vertices, texture
+    // and states, only those triangles.
+    if (hs->own_ib) {
+        struct hair_swap own = {.ib = hs->own_ib, .nidx = hs->nown_idx, .base_vb = hs->own_vb, .sway_buf = hs->sway_buf};
+        hair_swap = &own;
+        render_draw(s, type, base_vertex, min_index, nverts, start, count, indexed);
+        hair_swap = NULL;
+    }
     uint32_t *rs = s->rs, saved[5] = {rs[15], rs[24], rs[25], rs[27], rs[22]};
     if (hs->vb) rs[15] = 1, rs[24] = 0x60, rs[25] = 7, rs[27] = 0, rs[22] = 1;
     hair_swap = hs;
@@ -11057,9 +14616,29 @@ void d3d_render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex, ui
     rs[15] = saved[0], rs[24] = saved[1], rs[25] = saved[2], rs[27] = saved[3], rs[22] = saved[4];
 }
 
-// A character's draw (BLMotionDraw) once bound: its constants kept for the next frame, and
-// it is drawn again in taa_motion when last frame had the same draw. A draw whose first
-// bone moved more than 64 units since then is taken for another of the same model.
+static int invert4d(const double m[4][4], double out[4][4]);
+
+// The model matrix a draw's constants imply (rows): its model-view-projection (c4..c7)
+// with the view-projection (c8..c11) taken off, as Source sets both for every draw, and
+// brushes and static props use the first alone.
+static int motion_model(const float (*c)[4], double m[4][4])
+{
+    double vp[4][4], inv[4][4];
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) vp[i][j] = c[8 + i][j];
+    if (!invert4d(vp, inv)) return 0;
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) m[i][j] = inv[i][0] * c[4][j] + inv[i][1] * c[5][j] + inv[i][2] * c[6][j] + inv[i][3] * c[7][j];
+    return 1;
+}
+
+// A world view draw (BLMotionDraw) once bound: its constants kept for the next frame, and
+// it is drawn again in taa_motion when last frame had the same draw and it is skinned or
+// moved. A skinned draw whose first bone moved more than 64 units since then is taken for
+// another of the same model. A rigid draw is matched to the nearest of last frame's draws
+// of its model, and has moved when that one is turned by more than about 0.06 degrees or
+// shifted more than 0.1 units from it (the camera alone leaves it as it was, up to
+// rounding), but not more than 64.
 static void motion_keep(struct d3d_state *s, BLMotionDraw *m, uint32_t start, uint32_t count, int32_t base_vertex)
 {
     if (!motion_seen) motion_seen = [NSMutableDictionary new], motion_count = [NSMutableDictionary new];
@@ -11070,6 +14649,32 @@ static void motion_keep(struct d3d_state *s, BLMotionDraw *m, uint32_t start, ui
     } key = {m->vs->serial, (uint64_t)(uintptr_t)s->stream[0], (uint64_t)(uintptr_t)s->indices, (uint64_t)(uintptr_t)hair_swap,
              s->stream_offset[0], start, count, 0, base_vertex};
     NSData *kd = [NSData dataWithBytes:&key length:sizeof key];
+    if (m->rigid) {
+        double ma[4][4];
+        if (!motion_model(m->c.bytes, ma)) return;
+        if (!rigid_seen) rigid_seen = [NSMutableDictionary new];
+        NSMutableArray<NSData *> *now = rigid_seen[kd];
+        if (!now) rigid_seen[kd] = now = [NSMutableArray new];
+        [now addObject:m->c];
+        [now addObject:[NSData dataWithBytes:ma length:sizeof ma]];
+        NSArray<NSData *> *was = rigid_last[kd];
+        NSData *cp = nil;
+        double shift = 64.0 * 64.0, turn = 0;
+        for (NSUInteger i = 0; i + 1 < was.count; i += 2) {
+            const double(*mb)[4] = was[i + 1].bytes;
+            double d = 0, t = 0;
+            for (int r = 0; r < 3; r++) {
+                for (int c = 0; c < 3; c++) t = fmax(t, fabs(ma[r][c] - mb[r][c]));
+                d += (ma[r][3] - mb[r][3]) * (ma[r][3] - mb[r][3]);
+            }
+            if (d < shift) cp = was[i], shift = d, turn = t;
+        }
+        if (!cp || (turn <= 1e-3 && shift <= 0.1 * 0.1)) return;
+        m->cp = cp;
+        if (!motion_draws) motion_draws = [NSMutableArray new];
+        [motion_draws addObject:m];
+        return;
+    }
     key.n = (uint32_t)motion_count[kd].unsignedIntValue;
     motion_count[kd] = @(key.n + 1);
     kd = [NSData dataWithBytes:&key length:sizeof key];
@@ -11088,6 +14693,7 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
                         uint32_t start, uint32_t count, int indexed)
 {
     ensure_device();
+    if (lamps_skip(s)) return;
     draws++, frame_draws++;
     log_draw(s, indexed ? "drawindexed" : "draw", type, count);
     if (draw_stats && (long)frames >= draw_stats_frame && (long)frames < draw_stats_frame + draw_stats_count)
@@ -11165,6 +14771,24 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
                     fprintf(stderr, "\n");
                 }
             }
+        // With BL_DUMP_DIR, the draw's whole mesh as the game gave it: stream 0's vertices it
+        // reads (from base + min) and its indices, for looking at offline.
+        if (env_dump_dir && indexed && s->indices && s->indices->mem && s->stream[0] && s->stream[0]->mem) {
+            struct obj *ibo = s->indices;
+            uint32_t isz = ibo->format == 102 ? 4 : 2, stride = s->stream_stride[0];
+            char path[1024];
+            snprintf(path, sizeof path, "%s/draw_%lu_mesh.bin", env_dump_dir, draws);
+            FILE *mf = fopen(path, "wb");
+            if (mf && (uint64_t)(start + count * 3) * isz <= ibo->size) {
+                uint32_t head[5] = {nverts, stride, count, isz, (uint32_t)((int32_t)min_index)};
+                fwrite(head, 4, 5, mf);
+                fwrite((const uint8_t *)bl_g2h(s->stream[0]->mem) + s->stream_offset[0] +
+                           (size_t)(base_vertex + (int32_t)min_index) * stride,
+                       stride, nverts, mf);
+                fwrite((const uint8_t *)bl_g2h(ibo->mem) + (size_t)start * isz, isz, (size_t)count * 3, mf);
+            }
+            if (mf) fclose(mf);
+        }
         for (int i = 0; i < 96; i++)
             fprintf(stderr, "[dump]   c%d = %g %g %g %g\n", i, u2f(s->vs_f[i][0]), u2f(s->vs_f[i][1]),
                     u2f(s->vs_f[i][2]), u2f(s->vs_f[i][3]));
@@ -11218,6 +14842,8 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
     int any_rebased = 0, all_rebased = 1;
     uint32_t in_place = 0;  // streams bound as the static buffer itself (bit n), by stream_data
     struct stream_src src[16];
+    id<MTLBuffer> pv[16] = {nil};  // planar test: the bindings, to note
+    NSUInteger po[16] = {0};
     BLMotionDraw *m = motion_now;  // the bindings, for drawing it again (BLMotionDraw)
     motion_now = nil;
     for (int b = 0; b < 16; b++) {
@@ -11229,11 +14855,13 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
         id<MTLBuffer> hv = hair_swap ? (hair_swap->vb ? hair_swap->vb : hair_swap->base_vb) : nil;
         if (hv) {
             [e setVertexBuffer:hv offset:0 atIndex:(NSUInteger)b];
+            pv[b] = hv, po[b] = 0;
             if (m) m->vb[b] = hv, m->vo[b] = 0;
             continue;
         }
         if (prop_swap && prop_swap->vb[b]) {
             [e setVertexBuffer:prop_swap->vb[b] offset:0 atIndex:(NSUInteger)b];
+            pv[b] = prop_swap->vb[b], po[b] = 0;
             if (m) m->vb[b] = prop_swap->vb[b], m->vo[b] = 0;
             continue;
         }
@@ -11248,6 +14876,7 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
         any_rebased |= rebased, all_rebased &= rebased;
         if (!rebased) in_place |= 1u << b;
         [e setVertexBuffer:src[b].buf offset:src[b].offset atIndex:(NSUInteger)b];
+        pv[b] = src[b].buf, po[b] = src[b].offset;
         if (m) m->vb[b] = src[b].buf, m->vo[b] = src[b].offset;
     }
     if (any_rebased && !all_rebased) {
@@ -11257,6 +14886,7 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
         for (int b = 0; b < 16; b++) {
             if (!(in_place & 1u << b)) continue;
             [e setVertexBuffer:src[b].buf offset:src[b].offset + (NSUInteger)first * src[b].stride atIndex:(NSUInteger)b];
+            po[b] = src[b].offset + (NSUInteger)first * src[b].stride;
             if (m) m->vo[b] = src[b].offset + (NSUInteger)first * src[b].stride;
         }
     }
@@ -11269,8 +14899,10 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
             id<MTLBuffer> ib = index_data(type, NULL, 1, count, &ic, &io, &it);
             [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic indexType:it indexBuffer:ib
                    indexBufferOffset:io instanceCount:1 baseVertex:rel ? 0 : (NSInteger)first baseInstance:0];
+            planar_note(s, type, count, pv, po, 0, ib, io, it, ic, rel ? 0 : (NSInteger)first, MTLPrimitiveTypeTriangle, 0, 0);
         } else {
             [e drawPrimitives:primitive(type) vertexStart:rel ? 0 : first vertexCount:nv];
+            planar_note(s, type, count, pv, po, 0, nil, 0, MTLIndexTypeUInt16, 0, 0, primitive(type), rel ? 0 : first, nv);
         }
         return;
     }
@@ -11278,7 +14910,9 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
     if (!ibo) return;
     int is32 = ibo->format == 102;  // D3DFMT_INDEX32
     uint32_t isz = is32 ? 4 : 2, ic;
-    if ((uint64_t)start * isz + (uint64_t)index_count(type, count) * isz > (rain_now ? rain_now->indices.length : ibo->size)) {
+    // A fan reads count + 2 of the game's indices (index_count is the list it is drawn as).
+    uint32_t read = type == 6 && !rain_now ? count + 2 : index_count(type, count);
+    if ((uint64_t)start * isz + (uint64_t)read * isz > (rain_now ? rain_now->indices.length : ibo->size)) {
         LOG_ONCE("[metal] index range past the end of the index buffer\n");
         return;
     }
@@ -11299,9 +14933,12 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
     if (m && type == 4) {
         m->ib = ib, m->io = io, m->it = it, m->ic = ic, m->bv = bv;
         motion_keep(s, m, start, count, base_vertex);
+        lamp_caster_note(m);
     }
     for (int pass = 0; pass < 2; pass++) {
+        int hp = pass ? -1 : 0;  // planar test: the hair pass to note it with (-1: not noted)
         if (pass && k.psv.hair && hair_soft_on() && s->rs[15]) {  // hair's blended pass
+            hp = 2;
             hair_pass = 2, draw_tess = k.vsv.tess;
             ok = setup_draw(s, e, type, el, nel, &k);
             hair_pass = 0, draw_tess = 0;
@@ -11324,6 +14961,12 @@ static void render_draw(struct d3d_state *s, uint32_t type, int32_t base_vertex,
         else
             [e drawIndexedPrimitives:primitive(type) indexCount:ic indexType:it indexBuffer:ib indexBufferOffset:io
                        instanceCount:1 baseVertex:bv baseInstance:0];
+        if (hp >= 0) {  // planar test
+            int was = hair_pass;
+            hair_pass = hp;
+            planar_note(s, type, count, pv, po, 1, ib, io, it, ic, bv, primitive(type), 0, 0);
+            hair_pass = was;
+        }
     }
 }
 
@@ -11526,7 +15169,6 @@ static struct shown_job shown_jobs[SHOWN_SLOTS], shown_pending;  // shown_pendin
 static unsigned shown_head, shown_tail;
 static pthread_mutex_t shown_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t shown_cond = PTHREAD_COND_INITIALIZER;
-static int shown_next;  // the slot present draws into next
 static uint64_t shown_wait_ns;  // the game's thread waiting for a free slot (BL_PACING_STATS)
 static _Atomic unsigned shown_count;  // pictures shown (BL_PACING_STATS)
 static int paced_present(void);
@@ -11554,7 +15196,9 @@ static void *shown_thread(void *arg)
         while (shown_head == shown_tail) pthread_cond_wait(&shown_cond, &shown_lock);
         struct shown_job j = shown_jobs[shown_head % SHOWN_SLOTS];
         pthread_mutex_unlock(&shown_lock);
-        [shown_event waitUntilSignaledValue:j.value timeoutMS:5000];
+        if (![shown_event waitUntilSignaledValue:j.value timeoutMS:5000])
+            fprintf(stderr, "[metal] present: frame %llu not done on the GPU after 5 s; shown as it is\n",
+                    (unsigned long long)j.value);
         uint64_t first = 0;
         for (int i = 0; i < j.n; i++) {
             if (i) mach_wait_until(first + shown_ticks(j.interval / 2));
@@ -11563,8 +15207,14 @@ static void *shown_thread(void *arg)
                 id<CAMetalDrawable> d = [layer nextDrawable];
                 if (!i) first = mach_absolute_time();
                 if (!d || d.texture.width != t.width || d.texture.height != t.height ||
-                    d.texture.pixelFormat != t.pixelFormat)
+                    d.texture.pixelFormat != t.pixelFormat) {
+                    static _Atomic unsigned skipped;
+                    unsigned k = ++skipped;
+                    if (!(k & (k - 1)))  // the 1st, 2nd, 4th, 8th...
+                        fprintf(stderr, "[metal] present: picture skipped (%s), %u so far\n",
+                                d ? "the window's size or format changed" : "no drawable", k);
                     continue;
+                }
                 id<MTL4CommandAllocator> a = shown_alloc[j.slot][i];
                 [a reset];
                 [shown_cmd beginCommandBufferWithAllocator:a];
@@ -11576,7 +15226,8 @@ static void *shown_thread(void *arg)
                 shown_busy[slot]++;
                 MTL4CommitOptions *o = [MTL4CommitOptions new];
                 [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
-                  (void)f;
+                  if (f.error)
+                      fprintf(stderr, "[metal] present: copy failed on the GPU: %s\n", f.error.localizedDescription.UTF8String);
                   shown_release(slot);
                 }];
                 [shown_queue waitForDrawable:d];
@@ -11643,10 +15294,13 @@ static id<MTLTexture> __strong *shown_start(NSUInteger w, NSUInteger h)
     uint64_t t0 = hitch_now();
     dispatch_semaphore_wait(shown_free, DISPATCH_TIME_FOREVER);
     shown_wait_ns += hitch_now() - t0;
-    shown_pending.slot = shown_next;
-    shown_next = (shown_next + 1) % SHOWN_SLOTS;
-    shown_busy[shown_pending.slot] = 1;
-    return shown_tex[shown_pending.slot];
+    // A slot that is free: they can come free out of turn (each when its last copy's
+    // feedback arrives), so not simply the next one round.
+    int slot = 0;
+    while (slot < SHOWN_SLOTS - 1 && shown_busy[slot]) slot++;
+    shown_pending.slot = slot;
+    shown_busy[slot] = 1;
+    return shown_tex[slot];
 }
 
 // From next_frame, after the commit: the slot to the present thread, with the time
@@ -11697,6 +15351,7 @@ static void next_frame(void)
       dispatch_semaphore_signal(sem);
     }];
     commit(options);
+    ue_hud_committed();
     if (shown_pending.n) shown_hand_over();  // the pictures present drew, to the present thread
     uint64_t t0 = hitch_now();
     dispatch_semaphore_wait(in_flight, DISPATCH_TIME_FOREVER);
@@ -11704,7 +15359,7 @@ static void next_frame(void)
     frame_slot = (frame_slot + 1) % FRAMES_IN_FLIGHT;
     [allocators[frame_slot] reset];
     mtl4_end_frame(frames);
-    chunk_index = chunk_used = 0;
+    chunk_index = chunk_used = 0, chunk_buf = nil;
     pass_count[frame_slot] = 0;
 }
 
@@ -11861,16 +15516,25 @@ static void compass_overlay(id<MTLTexture> t)
     static void *px;
     static uint32_t pw, ph;
     if (pw != w || ph != h) free(px), px = malloc((size_t)w * h * 4), pw = w, ph = h;
-    if (!px || !bl_compass_draw(w, h, (const float(*)[4])view_rows, px)) return;
-    static id<MTLTexture> ring[FRAMES_IN_FLIGHT];
-    id<MTLTexture> img = ring[frame_slot];
-    if (!img || img.width != w || img.height != h) {
-        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                     width:w height:h mipmapped:NO];
-        td.usage = MTLTextureUsageShaderRead;
-        img = ring[frame_slot] = [mtl newTextureWithDescriptor:td];
+    int drawn = px ? bl_compass_draw(w, h, (const float(*)[4])view_rows, px) : 0;
+    if (!drawn) return;
+    // 2: the picture is the one shown last frame, already in `shown`. The ring is turned
+    // per new picture, not per frame, so it has one more: a texture is written again only
+    // after FRAMES_IN_FLIGHT newer ones, each shown for a frame at least.
+    static id<MTLTexture> ring[FRAMES_IN_FLIGHT + 1], shown;
+    static int next;
+    id<MTLTexture> img = shown;
+    if (drawn != 2 || !img) {
+        img = ring[next];
+        if (!img || img.width != w || img.height != h) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                         width:w height:h mipmapped:NO];
+            td.usage = MTLTextureUsageShaderRead;
+            img = ring[next] = [mtl newTextureWithDescriptor:td];
+        }
+        [img replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:w * 4];
+        shown = img, next = (next + 1) % (FRAMES_IN_FLIGHT + 1);
     }
-    [img replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:w * 4];
     end_pass();
     uint32_t x0 = (uint32_t)(t.width - w) / 2, y0 = (uint32_t)(t.height * 0.02);
     uint32_t sr[4] = {0, 0, w, h}, dr[4] = {x0, y0, x0 + w, y0 + h};
@@ -11892,9 +15556,21 @@ static int pause_style, pause_world, pause_nglow, pause_glow[PAUSE_GLOWS][4];
 static int pause_sw, pause_sh;  // the screen the glows are measured on (the game's, not the back buffer's)
 static void pause_backdrop(id<MTLTexture> t);
 
+// The world view is copied only while a menu over it may need the copy: from the key that
+// opens the menu (bl_cocoa.m) and for as long as the menu paints, KEEP_WORLD frames on.
+// Returns 0 while a world is being drawn whose copy is still to come.
+#define KEEP_WORLD 120
+int bl_metal_keep_world(void)
+{
+    world_keep = frames + KEEP_WORLD;
+    int drawing = world_drawn_frame && world_drawn_frame + 2 >= frames;
+    return !drawing || (hdr_world && hdr_world_frame == world_drawn_frame);
+}
+
 void bl_metal_backdrop(int style, int world, const int (*glows)[4], int n, int sw, int sh)
 {
-    pause_style = style, pause_world = world, pause_nglow = n < PAUSE_GLOWS && sw > 0 && sh > 0 ? n : 0;
+    if (world) bl_metal_keep_world();
+    pause_style = style, pause_world = world, pause_nglow = n <= PAUSE_GLOWS && sw > 0 && sh > 0 ? n : 0;
     pause_sw = sw, pause_sh = sh;
     memset(pause_glow, 0, sizeof pause_glow);
     if (pause_nglow > 0) memcpy(pause_glow, glows, sizeof pause_glow[0] * pause_nglow);
@@ -11995,6 +15671,16 @@ static void pause_overlay(uint8_t *px, uint32_t w, uint32_t h, uint32_t fw, uint
 static void pause_backdrop(id<MTLTexture> t)
 {
     uint32_t fw = (uint32_t)t.width, fh = (uint32_t)t.height, full[4] = {0, 0, fw, fh};
+    // Opened some other way than by its key (a console command): the last world view was not
+    // copied, and the picture as it stands serves.
+    if (pause_world && (!hdr_world || hdr_world_frame != world_drawn_frame)) {
+        end_pass();
+        hdr_world = ao_texture(7, t.pixelFormat, fw, fh);
+        hdr_world_frame = world_drawn_frame;
+        BLCompute *blit = stat_compute(__func__);
+        [blit copyFromTexture:t toTexture:hdr_world];
+        [blit endEncoding];
+    }
     if (hdr_world && pause_world) {
         uint32_t ws[4] = {0, 0, (uint32_t)hdr_world.width, (uint32_t)hdr_world.height};
         uint32_t hr[4] = {0, 0, fw / 2, fh / 2}, qr[4] = {0, 0, fw / 4, fh / 4};
@@ -12035,14 +15721,25 @@ static void pause_backdrop(id<MTLTexture> t)
     stretch_draw_ex(img, sr, t, full, 1, 1);
 }
 
-void d3d_render_present(struct d3d_state *s)
+// Metal hands out some objects (each pass's encoder among them) that are freed only when an
+// autorelease pool ends, and the game's frame runs inside none: one ends with each frame here.
+extern void *objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void *);
+static void frame_scope(void)
+{
+    static _Thread_local void *scope;
+    if (scope) objc_autoreleasePoolPop(scope);
+    scope = objc_autoreleasePoolPush();
+}
+
+static void present_frame(struct d3d_state *s)
 {
     swaps_forget();
     hitch_present_start = hitch_now();
     static uint32_t lightmap_logged, rebake_logged;
     if ((lightmap_reads != lightmap_logged || rebake_faces != rebake_logged) && frames % 300 == 0) {
         fprintf(stderr, "[metal] lightmaps: %lu pages, %u surfaces, %u texels claimed twice, %u draws read\n",
-                (unsigned long)lightmap_pages.count, lightmap_surfaces, lightmap_clashes, lightmap_reads);
+                lightmap_npages, lightmap_surfaces, lightmap_clashes, lightmap_reads);
         if (env_rebake)
             fprintf(stderr,
                     "[metal] rebake: %s, %u faces in (%u displacements), %u surfaces matched to none (%u no face with"
@@ -12065,6 +15762,7 @@ void d3d_render_present(struct d3d_state *s)
     if (rain_held.count) LOG_ONCE("[metal] rain: a frame's held draws dropped (no pass after its world view)\n");
     rain_dropped += rain_held.count > 0;
     rain_held = nil;
+    planar_drop();  // planar test
     if (frames % 100 == 0 && (rain_drawn || rain_dropped)) {
         fprintf(stderr, "[metal] rain: of the last 100 frames, %d drawn after the upscaler (%d lit), %d dropped\n",
                 rain_drawn, rain_lit, rain_dropped);
@@ -12075,8 +15773,7 @@ void d3d_render_present(struct d3d_state *s)
     motion_frame_end();
     flush_clears(s);
     shadow_frame_start();
-    gi_frame_start();
-    if (env_rebake) bl_rebake_get(1, 1);  // a new map's bake starts while its loading screen is up
+    if (env_rebake) bl_rebake_get(1, 1);  // a new map's shipped bake is read while its loading screen is up
     frames++;
     bl_cocoa_script_input(frames, game_window);
     struct obj *bb = s->back_buffer;
@@ -12100,6 +15797,8 @@ void d3d_render_present(struct d3d_state *s)
     pause_state = s;
     frame_has_3d = 0;
     if (back) dark_check(back, frames);
+    ue_hud_send(back);
+    if (ue_play()) ue_scene_publish((uint32_t)frames);
     int between = back && fg_between(back);
     if (back && dump_this_frame(frames)) {
         const char *dir = getenv("BL_DUMP_DIR") ? getenv("BL_DUMP_DIR") : ".";
@@ -12158,9 +15857,9 @@ void d3d_render_present(struct d3d_state *s)
         next_frame();
     }
     out_apply(s);
-    if (layer && fps_max > 0) {
-        // The game runs its loop flat out; with a window, wait out the rest of the frame
-        // instead of burning a core on frames nobody sees.
+    if ((layer || ue_play()) && fps_max > 0) {
+        // The game runs its loop flat out; with a window (or Unreal's), wait out the rest of
+        // the frame instead of burning a core on frames nobody sees.
         static uint64_t next_ns;
         uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), period = (uint64_t)(1e9 / fps_max);
         if (next_ns > now && next_ns - now <= period) {
@@ -12227,13 +15926,19 @@ void d3d_render_present(struct d3d_state *s)
     }
 }
 
+void d3d_render_present(struct d3d_state *s)
+{
+    present_frame(s);
+    frame_scope();
+}
+
 // GDI blits to the window (Bink draws movie frames this way when it has no DirectDraw
 // surface). The pixels are 32-bit BGRX rows from a DIB section; `bottom_up` flips them.
 // They are scaled into a persistent window-sized image, which is then presented, so
 // the parts of the window a movie does not cover stay black. An upscaled copy of the
 // movie's frame (movie_hires.m) is drawn in place of Bink's when there is one.
-void d3d_render_present_pixels(const void *pixels, uint32_t w, uint32_t h, int bottom_up, const int32_t sr[4],
-                               const int32_t dr[4])
+static void present_movie(const void *pixels, uint32_t w, uint32_t h, int bottom_up, const int32_t sr[4],
+                          const int32_t dr[4])
 {
     ensure_device();
     if (!layer) return;
@@ -12328,6 +16033,13 @@ void d3d_render_present_pixels(const void *pixels, uint32_t w, uint32_t h, int b
     }
 }
 
+void d3d_render_present_pixels(const void *pixels, uint32_t w, uint32_t h, int bottom_up, const int32_t sr[4],
+                               const int32_t dr[4])
+{
+    present_movie(pixels, w, h, bottom_up, sr, dr);
+    frame_scope();
+}
+
 void d3d_render_stretch(struct obj *src, uint32_t src_rect, struct obj *dst, uint32_t dst_rect, uint32_t filter)
 {
     if (!src || !dst) return;
@@ -12380,12 +16092,14 @@ void d3d_render_color_fill(struct obj *surf, uint32_t rect, uint32_t color)
     ensure_device();
     // Whole-surface fills only, as a clear of the next pass on it.
     end_pass();
+    if (clear_color_target != surf) flush_clear_of(clear_color_target);  // another surface's waiting clear
     clear_color_target = surf;
     clear_color = MTLClearColorMake((color >> 16 & 255) / 255.0, (color >> 8 & 255) / 255.0, (color & 255) / 255.0,
                                     (color >> 24) / 255.0);
     struct d3d_state tmp;
     memset(&tmp, 0, sizeof tmp);
     tmp.render_target[0] = surf;
+    tmp.viewport[2] = surf->width, tmp.viewport[3] = surf->height;  // the whole of it (shadow_spot)
     pass(&tmp);
     end_pass();
 }

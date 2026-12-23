@@ -288,8 +288,18 @@ static void ask_python(void)
     if (!cpu || cur < 0) return;
     static uint32_t main_name, out_name;
     if (!main_name) main_name = bl_guest_strdup("__main__"), out_name = bl_guest_strdup("_blc_out");
-    char call[160];
-    snprintf(call, sizeof call, "try:\n    _blc_tick('%s')\nexcept NameError:\n    _blc_out = '?'\nexcept:\n    _blc_out = ''\n", maps[cur].name);
+    // Any other error comes back as "!", its type, value and innermost line, logged once
+    // (the compass then shows nothing rather than stale marks). Only the built-in sys
+    // module: the game ships no traceback.py, and an import mid-load searched for it and
+    // crashed.
+    char call[400];
+    snprintf(call, sizeof call,
+             "try:\n    _blc_tick('%s')\nexcept NameError:\n    _blc_out = '?'\nexcept:\n"
+             "    import sys\n    _blc_x = sys.exc_info()\n    _blc_t = _blc_x[2]\n"
+             "    while _blc_t.tb_next: _blc_t = _blc_t.tb_next\n"
+             "    _blc_out = '!%%s: %%s (line %%d)\\n' %% (_blc_x[0], _blc_x[1], _blc_t.tb_lineno)\n"
+             "    del _blc_x, _blc_t\n",
+             maps[cur].name);
     py_run(cpu, call);
     uint32_t mod = py(cpu, vampire_python21_PyImport__AddModule, 1, &main_name);
     uint32_t a[2] = {mod, out_name};
@@ -303,6 +313,12 @@ static void ask_python(void)
     snprintf(quests, sizeof quests, "%s", text ? (const char *)bl_g2h(text) : "");
     if (!text) py(cpu, vampire_python21_PyErr__Clear, 0, NULL);
     (*(int32_t *)bl_g2h(s))--;  // GetAttrString's reference (__main__ keeps its own)
+    if (quests[0] == '!') {
+        static int told;
+        if (!told++) fprintf(stderr, "[compass] the quest code failed on %s:\n%s", maps[cur].name, quests + 1);
+        quests[0] = 0;
+        return;
+    }
     if (!strcmp(quests, "?") && given < 3) {  // __main__ is new (the game started or loaded): give it the compass
         given++;
         py_run(cpu, compass_py);
@@ -450,42 +466,69 @@ int bl_compass_draw(uint32_t w, uint32_t h, const float rows[3][4], void *bgra)
     place_marks(cam);
     double heading = atan2(rows[2][1], rows[2][0]) * 180 / M_PI;  // the way the camera looks; 90 north (+y)
 
-    memset(bgra, 0, (size_t)w * h * 4);
+    // Nothing the strip shows has moved since the last picture (the player stands still, or
+    // there is nothing to point at and the camera has not turned): the caller keeps it.
+    static uint32_t last_w, last_h;
+    static double last_heading;
+    static float last_cam[3];
+    static struct mark last_marks[MAX_MARKS];
+    static int last_nmarks = -1;
+    if (w == last_w && h == last_h && heading == last_heading && !memcmp(cam, last_cam, sizeof cam) &&
+        nmarks == last_nmarks && !memcmp(marks, last_marks, nmarks * sizeof *marks))
+        return 2;
+
+    double W = w, H = h, top = H * 0.97, bot = H * 0.42, mid = (top + bot) / 2, bh = top - bot;
+    // The band and its edges do not turn with the camera: drawn once per size, then copied.
+    static void *band;
+    static uint32_t band_w, band_h;
+    static CTFontRef big, small, tiny;
+    if (band_w != w || band_h != h) {
+        free(band), band = calloc((size_t)w * h, 4), band_w = band_h = 0;
+        if (big) CFRelease(big), CFRelease(small), CFRelease(tiny), big = NULL;
+        if (!band) return 0;
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef g = CGBitmapContextCreate(band, w, h, 8, w * 4, cs,
+                                               kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGColorSpaceRelease(cs);
+        if (!g) return 0;
+        // the band: black, fading out at the ends
+        {
+            CGColorRef c[4] = {rgba(0, 0, 0, 0), rgba(0.03, 0, 0, 0.62), rgba(0.03, 0, 0, 0.62), rgba(0, 0, 0, 0)};
+            CFArrayRef arr = CFArrayCreate(NULL, (const void **)c, 4, &kCFTypeArrayCallBacks);
+            CGFloat loc[4] = {0, 0.16, 0.84, 1};
+            CGGradientRef gr = CGGradientCreateWithColors(NULL, arr, loc);
+            CGContextSaveGState(g);
+            CGContextClipToRect(g, CGRectMake(0, bot, W, bh));
+            CGContextDrawLinearGradient(g, gr, CGPointMake(0, 0), CGPointMake(W, 0), 0);
+            CGContextRestoreGState(g);
+            CGGradientRelease(gr), CFRelease(arr);
+            for (int i = 0; i < 4; i++) CGColorRelease(c[i]);
+        }
+        // its edges: a blood-red line with a thin bone one inside, fading the same way
+        for (int s = 0; s < 96; s++) {
+            double x0 = W * s / 96, x1 = W * (s + 1) / 96, a = fade((x0 + x1) / 2, W);
+            if (a <= 0) continue;
+            CGContextSetRGBFillColor(g, 0.55, 0.04, 0.04, 0.95 * a);
+            CGContextFillRect(g, CGRectMake(x0, top - H * 0.035, x1 - x0, H * 0.035));
+            CGContextFillRect(g, CGRectMake(x0, bot, x1 - x0, H * 0.035));
+            CGContextSetRGBFillColor(g, 0.86, 0.78, 0.62, 0.45 * a);
+            CGContextFillRect(g, CGRectMake(x0, top - H * 0.06, x1 - x0, H * 0.012));
+            CGContextFillRect(g, CGRectMake(x0, bot + H * 0.048, x1 - x0, H * 0.012));
+        }
+        CGContextRelease(g);
+        big = font(bh * 0.52), small = font(bh * 0.34), tiny = font(H * 0.26);
+        band_w = w, band_h = h;
+    }
+    memcpy(bgra, band, (size_t)w * h * 4);
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef g = CGBitmapContextCreate(bgra, w, h, 8, w * 4, cs,
                                            kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
     CGColorSpaceRelease(cs);
     if (!g) return 0;
-    double W = w, H = h, top = H * 0.97, bot = H * 0.42, mid = (top + bot) / 2, bh = top - bot;
     // where a bearing falls on the strip; |x - W/2| > W/2 is off it
     #define AT(b) (W / 2 - remainder((b) - heading, 360.0) / SPAN * W)
 
-    // the band: black, fading out at the ends
-    {
-        CGColorRef c[4] = {rgba(0, 0, 0, 0), rgba(0.03, 0, 0, 0.62), rgba(0.03, 0, 0, 0.62), rgba(0, 0, 0, 0)};
-        CFArrayRef arr = CFArrayCreate(NULL, (const void **)c, 4, &kCFTypeArrayCallBacks);
-        CGFloat loc[4] = {0, 0.16, 0.84, 1};
-        CGGradientRef gr = CGGradientCreateWithColors(NULL, arr, loc);
-        CGContextSaveGState(g);
-        CGContextClipToRect(g, CGRectMake(0, bot, W, bh));
-        CGContextDrawLinearGradient(g, gr, CGPointMake(0, 0), CGPointMake(W, 0), 0);
-        CGContextRestoreGState(g);
-        CGGradientRelease(gr), CFRelease(arr);
-        for (int i = 0; i < 4; i++) CGColorRelease(c[i]);
-    }
-    // its edges: a blood-red line with a thin bone one inside, fading the same way
-    for (int s = 0; s < 96; s++) {
-        double x0 = W * s / 96, x1 = W * (s + 1) / 96, a = fade((x0 + x1) / 2, W);
-        if (a <= 0) continue;
-        CGContextSetRGBFillColor(g, 0.55, 0.04, 0.04, 0.95 * a);
-        CGContextFillRect(g, CGRectMake(x0, top - H * 0.035, x1 - x0, H * 0.035));
-        CGContextFillRect(g, CGRectMake(x0, bot, x1 - x0, H * 0.035));
-        CGContextSetRGBFillColor(g, 0.86, 0.78, 0.62, 0.45 * a);
-        CGContextFillRect(g, CGRectMake(x0, top - H * 0.06, x1 - x0, H * 0.012));
-        CGContextFillRect(g, CGRectMake(x0, bot + H * 0.048, x1 - x0, H * 0.012));
-    }
     // the directions: letters at the points, ticks between
-    CTFontRef big = font(bh * 0.52), small = font(bh * 0.34), tiny = font(H * 0.26);
     static const char *const names[8] = {"E", "NE", "N", "NW", "W", "SW", "S", "SE"};
     for (int d = 0; d < 360; d += 15) {
         double x = AT(d), a = fade(x, W);
@@ -538,7 +581,8 @@ int bl_compass_draw(uint32_t w, uint32_t h, const float rows[3][4], void *bgra)
             CGColorRelease(col);
         }
     #undef AT
-    CFRelease(big), CFRelease(small), CFRelease(tiny);
     CGContextRelease(g);
+    last_w = w, last_h = h, last_heading = heading, memcpy(last_cam, cam, sizeof cam);
+    last_nmarks = nmarks, memcpy(last_marks, marks, nmarks * sizeof *marks);
     return 1;
 }

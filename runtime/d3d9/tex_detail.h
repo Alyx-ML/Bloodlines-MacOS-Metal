@@ -62,6 +62,10 @@ struct bl_hair_mesh {
     // anchors' space (all of them when nbase is 0).
     uint32_t nbase;
     const float *base;  // nbase x xyz
+    // Strands: the game's triangles drawn as the game draws them, beside the strands (Jeanette's
+    // own fringe locks), by their centres likewise.
+    uint32_t nown;
+    const float *own;  // nown x xyz
     id<MTLTexture> tex;
     id<MTLTexture> base_color;  // with strips: the game's hair under them in their colour, or nil
 };

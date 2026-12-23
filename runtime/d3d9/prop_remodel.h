@@ -15,6 +15,9 @@
 // panels) are keyed by the points the draw uses instead, as the game builds a brush
 // model's indices anew every frame; their files list no original positions, and their
 // tangents and binormals are turned with the remodel's normals.
+// Face remodels (files under faces/<map>/<material, @ for />/, tools/brush_arches.py: a map's
+// own faces, as the Asylum's arches) stand for one face each, keyed by its points, and are
+// swapped in whatever draw holds that face: the draw's other faces are kept as they are.
 #pragma once
 #include <stddef.h>
 
@@ -34,3 +37,12 @@ uint64_t prop_remodel_brush_key(const struct prop_in *in);
 // Whether a brush remodel is listed with this key and triangle count.
 int prop_remodel_brush_known(uint64_t key, uint32_t ntris);
 int prop_remodel_brush(const struct prop_in *in, struct prop_out *out, char *name, size_t namelen);
+
+// Whether faces of this material ("materials/plaster/archa") have remodels: the draws
+// worth asking prop_remodel_faces about.
+int prop_remodel_face_material(const char *name);
+// 1 and out filled (the draw's faces with every remodelled one swapped, *swapped of them,
+// name the first's file); 0 when none of its faces is remodelled.
+int prop_remodel_faces(const struct prop_in *in, struct prop_out *out, char *name, size_t namelen, uint32_t *swapped);
+// Tests: the list read from this folder instead of the one beside the game.
+void prop_remodel_use_dir(const char *dir);

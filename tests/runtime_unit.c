@@ -1,8 +1,9 @@
 // Runtime checks that need no game files: the Windows text conversion, printf
 // formatting (bl_format.c), waits, events, semaphores, mutexes, named objects and
-// threads (bl_thread.c), the guest heap and thread stacks (bl_vm.c), DirectInput's
-// mouse motion (dinput8.c) and the shader translator's loops (d3d9_shader.c), each
-// from made-up inputs. Built and run by tools/runtime_unit.sh against the runtime's
+// threads (bl_thread.c), the guest heap, thread stacks and calls left by exceptions (bl_vm.c), DirectInput's
+// mouse motion (dinput8.c), the shader translator's loops and co-issued pairs
+// (d3d9_shader.c), the x87 register save and restore (bl_special.c) and the Caps Lock
+// state (bl_user32.c), each from made-up inputs. Built and run by tools/runtime_unit.sh against the runtime's
 // own objects, with the real guest memory window (bl_vm_init); the other pieces those
 // need (handles, D3D objects, the guest code a thread runs) are small stand-ins here.
 #include <pthread.h>
@@ -76,11 +77,32 @@ void bl_guest_backtrace(uint32_t sp) { (void)sp; }
 uint32_t bl_k32_GetCurrentThreadId_c(void);
 uint32_t bl_k32_ExitThread_c(uint32_t code);
 uint32_t X86_ReadFsDword(uint32_t addr);
-enum { FAKE_THREAD_MAIN = 0x1000 };
+enum { FAKE_THREAD_MAIN = 0x1000, FAKE_CATCHES = 0x2000 };
+
+// Guest code that calls out and back in, throws there and catches it in its own frame, many
+// times, then returns: every call but the first is left for good, its host frame still there.
+static int catches_left;
+static uint32_t catches_ret;
+static void catches(_cpu *cpu)
+{
+    esp -= 4;  // the return address the real entry pushes
+    if (!catches_ret) catches_ret = esp;
+    esp = catches_ret - 64;  // caught: the stack is the first call's again
+    if (catches_left-- > 0) {
+        bl_call_guest(cpu, FAKE_CATCHES, BL_CDECL, 0, 0, NULL);
+        abort();
+    }
+    esp = catches_ret + 4;
+    eax = 5;
+}
 
 void c_bl_guest_invoke(void *vcpu)
 {
     _cpu *cpu = vcpu;
+    if (eax == FAKE_CATCHES) {
+        catches(cpu);
+        return;
+    }
     if (eax != FAKE_THREAD_MAIN) abort();
     uint32_t *rec = bl_g2h(*(uint32_t *)bl_g2h(esp));  // id, tib, peb, stack, exit?
     rec[0] = bl_k32_GetCurrentThreadId_c();
@@ -132,6 +154,15 @@ static void text(void)
     check(round, "cp1252: every byte converts to wide and back");
     check(bl_wide_to_cp1252(0x0080) == -1, "cp1252: control code U+0080 has no byte");
     check(bl_wide_to_cp1252(0x4E00) == -1, "cp1252: CJK has no byte");
+    // File names: code page 1252 for the game, UTF-8 on the disk.
+    char u8[64], cp[64];
+    check(bl_cp1252_to_utf8("D\xE9" "but \x96 \x80", u8, sizeof u8) && !strcmp(u8, "D\xC3\xA9" "but \xE2\x80\x93 \xE2\x82\xAC"),
+          "file names: e acute, en dash and euro become UTF-8");
+    check(bl_utf8_to_cp1252(u8, cp, sizeof cp) && !strcmp(cp, "D\xE9" "but \x96 \x80"), "file names: and back to code page 1252");
+    check(bl_utf8_to_cp1252("plain.sav", cp, sizeof cp) && !strcmp(cp, "plain.sav"), "file names: plain names unchanged");
+    check(!bl_utf8_to_cp1252("\xE4\xB8\x80.sav", cp, sizeof cp), "file names: a name code page 1252 cannot spell is refused");
+    check(!bl_utf8_to_cp1252("D\xE9" "but", cp, sizeof cp), "file names: bytes that are not UTF-8 are refused");
+    check(!bl_cp1252_to_utf8("D\xE9" "but", u8, 5), "file names: a result that does not fit is refused");
 }
 
 static void *take_mutex(void *arg)
@@ -369,8 +400,7 @@ static void threads(void)
         check(tib == rv[1], "thread: its TIB is freed");
         uint32_t block = bl_guest_malloc((1u << 20) + 0x20000u);
         check(block && block <= rv[3] && rv[3] - block <= 0x20000u, "thread: its stack is freed");
-        memset(bl_g2h(block), 1, (1u << 20) + 0x20000u);  // faults if a guard stayed protected
-        check(1, "thread: its stack guard is writable again");
+        memset(bl_g2h(block), 1, (1u << 20) + 0x20000u);  // the check: a guard left protected faults here
         bl_guest_free(block), bl_guest_free(tib);
     }
 }
@@ -474,9 +504,145 @@ static void shader_loops(void)
     free(msl);
 }
 
+// ps_1_1: mov r0.xyz, c0 then, co-issued, mov r0.w, r0.z: the second reads r0.z from
+// before the first wrote it, so both writes come after both reads.
+static void shader_coissue(void)
+{
+    static const uint32_t code[] = {
+        0xFFFF0101,
+        0x00000001, 0x80070000, 0xA0E40000,  // mov r0.xyz, c0
+        0x40000001, 0x80080000, 0x80AA0000,  // +mov r0.w, r0.z
+        0x0000FFFF,
+    };
+    char err[256] = "";
+    char *msl = d3d_shader_msl(code, NULL, err, sizeof err);
+    check(msl != NULL, "shader: a co-issued pair translates");
+    if (!msl) {
+        printf("     %s\n", err);
+        return;
+    }
+    const char *read1 = strstr(msl, "float4 _co0 ="), *read2 = strstr(msl, "float4 _co1 =");
+    const char *write1 = strstr(msl, "r0.xyz = "), *write2 = strstr(msl, "r0.w = ");
+    check(read1 && read2 && write1 && write2 && write1 > read2 && write2 > read2,
+          "shader: both halves of a co-issued pair write after both have read");
+    free(msl);
+}
+
+// fnsave with values on the x87 stack, then frstor: each value back in its register.
+void bl_x87_fnsave(_cpu *cpu, uint32_t addr);
+void bl_x87_frstor(_cpu *cpu, uint32_t addr);
+static void x87_save_restore(void)
+{
+    _cpu *cpu = calloc(1, sizeof *cpu);
+    cpu->_pointer_offset = bl_ptrofs;
+    uint32_t area = guest_alloc(108);
+    int ok = 1;
+    for (uint32_t live = 0; live <= 8; live++) {
+        cpu->_st_top = 0, cpu->_st_cw = 0x27f;
+        for (uint32_t i = 0; i < live; i++) {  // pushed: ST(0) is the last
+            cpu->_st_top = (cpu->_st_top + 7) & 7;
+            cpu->_st[cpu->_st_top] = 10.0 + i;
+        }
+        uint32_t top = cpu->_st_top;
+        bl_x87_fnsave(cpu, area);
+        ok &= cpu->_st_top == 0 && cpu->_st_cw == 0x37f;
+        cpu->_st[0] = -1;  // the handler's own work in between
+        bl_x87_frstor(cpu, area);
+        ok &= cpu->_st_top == top && cpu->_st_cw == 0x27f;
+        for (uint32_t i = 0; i < live; i++) ok &= cpu->_st[(top + i) & 7] == 10.0 + (live - 1 - i);
+    }
+    check(ok, "x87: frstor puts every value back in its register, with 0 to 8 live");
+    bl_guest_free(area);
+    free(cpu);
+}
+
+// Caps Lock: a press and a release each time, and its toggle bit from the light.
+void bl_input_vk(int vk, int down);
+void bl_input_vk_toggle(int vk, int on);
+uint32_t bl_u32_GetKeyState_c(uint32_t key);
+static void caps_lock(void)
+{
+    int ok = 1;
+    for (int on = 1, i = 0; i < 4; i++, on ^= 1) {
+        bl_input_vk(0x14, 1), bl_input_vk(0x14, 0);
+        bl_input_vk_toggle(0x14, on);
+        uint32_t st = bl_u32_GetKeyState_c(0x14);
+        ok &= (st & 1) == (uint32_t)on && !(st & 0x8000);
+    }
+    check(ok, "keys: Caps Lock is never held, and its toggle bit follows the light");
+}
+
+// The native zlib the game's zlib1.dll calls go to (bl_zlib.c): the engine's compress2 and
+// uncompress, and MaterialSystem's inflate stream, called as the translated code calls
+// them (arguments on the guest stack, a 56-byte guest z_stream).
+void bl_zlib_compress2_c(_cpu *cpu);
+void bl_zlib_uncompress_c(_cpu *cpu);
+void bl_zlib_inflateInit_c(_cpu *cpu);
+void bl_zlib_inflate_c(_cpu *cpu);
+void bl_zlib_inflateEnd_c(_cpu *cpu);
+
+static uint32_t zcall(_cpu *cpu, void (*fn)(_cpu *), uint32_t stack, int n, ...)
+{
+    va_list ap;
+    va_start(ap, n);
+    for (int i = 0; i < n; i++) *(uint32_t *)bl_g2h(stack + 4 + 4 * (uint32_t)i) = va_arg(ap, uint32_t);
+    va_end(ap);
+    esp = stack;
+    fn(cpu);
+    return eax;
+}
+
+static void zlib_native(void)
+{
+    enum { N = 20000 };
+    _cpu *cpu = calloc(1, sizeof *cpu);
+    cpu->_pointer_offset = bl_ptrofs;
+    uint32_t stack = bl_guest_malloc(64), src = bl_guest_malloc(N), packed = bl_guest_malloc(N + 1024);
+    uint32_t back = bl_guest_malloc(N), len = bl_guest_malloc(4), strm = bl_guest_malloc(56);
+    uint8_t *s = bl_g2h(src);
+    for (int i = 0; i < N; i++) s[i] = (uint8_t)("the blood of caine runs thin "[i % 29] + (i / 997) % 3);
+    *(uint32_t *)bl_g2h(len) = N + 1024;
+    check(zcall(cpu, bl_zlib_compress2_c, stack, 5, packed, len, src, (uint32_t)N, 6u) == 0, "zlib: compress2 succeeds");
+    uint32_t plen = *(uint32_t *)bl_g2h(len);
+    check(plen > 0 && plen < N, "zlib: compress2 makes it smaller");
+    *(uint32_t *)bl_g2h(len) = N;
+    check(zcall(cpu, bl_zlib_uncompress_c, stack, 4, back, len, packed, plen) == 0 && *(uint32_t *)bl_g2h(len) == N &&
+              !memcmp(bl_g2h(back), s, N),
+          "zlib: uncompress gives the bytes back");
+    // The same data through an inflate stream, 512 bytes of output at a time.
+    uint32_t *z = bl_g2h(strm);  // next_in, avail_in, total_in, next_out, avail_out, total_out, ...
+    memset(z, 0, 56);
+    memset(bl_g2h(back), 0, N);
+    z[0] = packed, z[1] = plen;
+    check(zcall(cpu, bl_zlib_inflateInit_c, stack, 3, strm, 0u, 56u) == 0, "zlib: inflateInit_ takes the guest stream");
+    uint32_t r = 0, done = 0;
+    for (int guard = 0; guard < 1000 && r == 0; guard++) {
+        z[3] = back + done, z[4] = N - done < 512 ? N - done : 512;
+        r = zcall(cpu, bl_zlib_inflate_c, stack, 2, strm, 0u);
+        done = z[5];
+    }
+    check(r == 1 && done == N && !memcmp(bl_g2h(back), s, N), "zlib: inflate in pieces ends with the same bytes");
+    check(zcall(cpu, bl_zlib_inflateEnd_c, stack, 1, strm) == 0, "zlib: inflateEnd");
+    check(zcall(cpu, bl_zlib_inflate_c, stack, 2, strm, 0u) == (uint32_t)-2, "zlib: a stream that has ended is refused");
+    check(zcall(cpu, bl_zlib_inflateInit_c, stack, 3, strm, 0u, 112u) == (uint32_t)-6, "zlib: a stream of another size is refused");
+    free(cpu);
+}
+
+static void nested_catches(void)
+{
+    _cpu *cpu = calloc(1, sizeof *cpu);
+    cpu->_pointer_offset = bl_ptrofs;
+    uint32_t top = esp = bl_guest_malloc(4096) + 4000;
+    catches_left = 1000;
+    uint32_t r = bl_call_guest(cpu, FAKE_CATCHES, BL_CDECL, 0, 0, NULL);
+    check(r == 5 && esp == top, "guest calls: 1000 left by caught exceptions, then the first returns");
+    free(cpu);
+}
+
 int main(void)
 {
     bl_vm_init();
+    nested_catches();
     text();
     format();
     mutexes();
@@ -487,6 +653,10 @@ int main(void)
     heap();
     mouse();
     shader_loops();
+    shader_coissue();
+    x87_save_restore();
+    caps_lock();
+    zlib_native();
     printf("%d of %d checks passed\n", checks - failures, checks);
     return failures != 0;
 }

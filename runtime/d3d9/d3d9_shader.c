@@ -62,6 +62,8 @@ struct out {
     int indent;
 };
 
+static const char *reactive_out(int r);  // FSR 3's reactive mask (variant reactive)
+
 static void put(struct out *o, const char *fmt, ...)
 {
     va_list ap;
@@ -192,7 +194,10 @@ int d3d_shader_parse(const uint32_t *code, struct d3d_shader_info *info, char *e
         }
         if (in.nparams == 0) continue;
         for (int i = 1; i < in.nparams; i++)
-            if (reg_type(p[i]) == REG_CONST && reg_num(p[i]) < 256) info->const_read[reg_num(p[i]) >> 5] |= 1u << (reg_num(p[i]) & 31);
+            if (reg_type(p[i]) == REG_CONST && reg_num(p[i]) < 256) {
+                info->const_read[reg_num(p[i]) >> 5] |= 1u << (reg_num(p[i]) & 31);
+                if (p[i] & 0x2000) info->const_relative = 1;
+            }
         int dtype = reg_type(p[0]);
         if (ps.pixel && dtype == REG_DEPTHOUT) info->writes_depth = 1;
         if (ps.pixel && dtype == REG_COLOROUT) info->color_outputs |= 1u << reg_num(p[0]);
@@ -490,6 +495,19 @@ static int emit_dst(struct gen *g, uint32_t tok, const char *expr, int coissue)
     return 0;
 }
 
+// 1 when the instruction after the one just read is co-issued with it (ps_1_x), so this
+// one's write waits too: the pair's second instruction carries the bit, not the first.
+static int next_coissued(const struct parser *ps)
+{
+    if (!ps->pixel || ps->major != 1) return 0;
+    for (const uint32_t *pc = ps->pc;;) {
+        uint32_t t = *pc;
+        if ((t & 0xFFFF) == OP_END) return 0;
+        if ((t & 0xFFFF) != OP_COMMENT) return (int)(t >> 30 & 1);
+        pc += 1 + (t >> 16 & 0x7FFF);
+    }
+}
+
 static void flush_pending(struct gen *g)
 {
     for (int i = 0; i < g->npending; i++) line(&g->o, "%s", g->pending[i]);
@@ -559,7 +577,12 @@ static const char *const header =
     "struct BLPSParams { int4 i[16]; uint b[16]; float4 bumpenv[8]; float4 bumpenv_l[8]; float4 fog_color;\n"
     "    float fog_start, fog_end, fog_density; uint fog_mode; float alpha_ref; uint alpha_func; float gloss, pbr; float4 view;\n"
     "    float bump, metal, spec, pom; float pom_dist, tag, out_max, stage_max; float out_gain, wet, cavity, grain;\n"
-    "    float graze, pom_max, pad0, pad1; };\n"
+    "    float graze, pom_max, glow, atest; };\n"
+    // The surfaces' colour's alpha (variant albedo) for a glowing material (p.glow 1 whole, 2
+    // where its texture's alpha ta says): 0.1 on the map's lightmapped surfaces, 0.15 on the
+    // rest, for the global illumination (metal_render.m gi_vol0); else a.
+    "static float bl_glow_tag(float a, float ta, float glow, bool lm) {\n"
+    "    return (glow > 1.5 ? ta > 0.5 : glow > 0.5) ? (lm ? 0.1 : 0.15) : a; }\n"
     // A glow's bright parts times up to g (p.out_gain), its dim parts as drawn.
     "static float3 bl_gain(float3 c, float g) {\n"
     "    return g > 1.0 ? c * mix(1.0, g, smoothstep(0.5, 1.0, max(max(c.x, c.y), c.z))) : c; }\n"
@@ -981,7 +1004,7 @@ static int gen_body(struct gen *g)
         default:
             return fail(&g->ps, "opcode %d not supported", in.op);
         }
-        if (emit_dst(g, dst, e, in.coissue)) return -1;
+        if (emit_dst(g, dst, e, in.coissue || next_coissued(&g->ps))) return -1;
     }
     if (g->npending) flush_pending(g);
     return r;
@@ -1335,9 +1358,13 @@ static void ps_surface(struct out *o, const char *coord, int stage, int rebaked)
     line(o, "        oc0.xyz *= _grq;");
     line(o, "    }");
     line(o, "}");
-    line(o, "float _pbE = 0.0, _pbf = 0.0; float3 _pbS = float3(0.0), _pbSw = float3(0.0);");
+    line(o, "float _pbE = 0.0, _pbf = 0.0, _pbEs = 0.0; float3 _pbS = float3(0.0), _pbSw = float3(0.0), _pbLs = float3(0.0);");
     line(o, "float _pbr = clamp(_pbm.a, 0.08, 1.0), _pba = _pbr * _pbr * _pbr * _pbr;");
     line(o, "float3 _pbV = -normalize(_pbp); float _pbnv = saturate(dot(_pbnb, _pbV)) + 1e-4;");
+    // A prop's (p.tag) shine fades out where it turns edge on: its normal is its flat
+    // facets' (from the slope), which swing fastest there, so a thin post's rim caught a
+    // facet's shine one frame and not the next as the view jitters.
+    line(o, "float _pbrim = p.tag > 0.0 ? smoothstep(0.03, 0.3, dot(_pbn, _pbV)) : 1.0;");
     line(o, "for (int _pbi = 0; _pbi < int(bl_wl[0].x); _pbi++) {");
     line(o, "    float4 _lp = bl_wl[1 + 4 * _pbi], _lc = bl_wl[2 + 4 * _pbi], _ld = bl_wl[3 + 4 * _pbi], _at = bl_wl[4 + 4 * _pbi];");
     line(o, "    float3 _v = _lp.xyz - _pbp;");
@@ -1350,13 +1377,14 @@ static void ps_surface(struct out *o, const char *coord, int stage, int rebaked)
     line(o, "        _e *= _cs <= _ld.w ? 0.0 : saturate((_cs - _ld.w) / max(_lc.w - _ld.w, 1e-4));");
     line(o, "    }");
     line(o, "    _pbE += _e * (dot(_pbn, _L) * 0.5 + 0.5), _pbf += _e * (dot(_pbnb, _L) * 0.5 + 0.5);");
+    line(o, "    _pbLs += _e * _L, _pbEs += _e;");
     line(o, "    float _nl = saturate(dot(_pbnb, _L));");
     line(o, "    if (_nl <= 0.0 || _e <= 0.0) continue;");
     line(o, "    float3 _H = normalize(_L + _pbV);");
     line(o, "    float _nh = saturate(dot(_pbnb, _H)), _vh = saturate(dot(_pbV, _H));");
     line(o, "    float _dn = _nh * _nh * (_pba - 1.0) + 1.0, _D = _pba / (3.14159 * _dn * _dn);");
     line(o, "    float _vis = 0.5 / (_nl * sqrt(_pbnv * _pbnv * (1.0 - _pba) + _pba) + _pbnv * sqrt(_nl * _nl * (1.0 - _pba) + _pba));");
-    line(o, "    float3 _c = _lc.xyz / max(dot(_lc.xyz, float3(0.2126, 0.7152, 0.0722)), 1e-6) * (_e * _D * _vis * _nl);");
+    line(o, "    float3 _c = _lc.xyz / max(dot(_lc.xyz, float3(0.2126, 0.7152, 0.0722)), 1e-6) * (_e * _D * _vis * _nl * _pbrim);");
     line(o, "    _pbS += _c, _pbSw += _c * pow(1.0 - _vh, 5.0);");
     line(o, "}");
     line(o, "float _pbk = 1.0; float3 _pbsp = float3(0.0);");
@@ -1427,8 +1455,22 @@ static void ps_strand(struct out *o)
     line(o, "discard_fragment();");
 }
 
-static void ps_alpha_and_fog(struct out *o)
+// The alpha test. A cut-out (GREATER or GREATEREQUAL at a real threshold) in the jittered world
+// view (p.atest, the frame's phase plus 1) is tested against the share of the pixel its texture
+// covers (from how fast alpha changes across it): crisp where the texture is large, and where a
+// wire is thinner than a pixel kept that share of frames, by a threshold that moves each frame
+// (interleaved gradient noise), so the temporal upscaler blends it to a steady thin wire instead
+// of one that flickers in and out (distant fences). Hair, strands, dithered draws and shadow
+// casters as D3D9 has it.
+static void ps_alpha_and_fog(struct out *o, const struct d3d_shader_variant *v)
 {
+    if (!(v && (v->hair || v->strand || v->dither || v->shadow_caster))) {
+        line(o, "if (p.atest > 0.0 && (p.alpha_func == 5u || p.alpha_func == 7u) && p.alpha_ref > 0.1) {");
+        line(o, "    float _ac = saturate((oc0.w - p.alpha_ref) / max(fwidth(oc0.w), 1e-4) + 0.5);");
+        line(o, "    float2 _aq = in.pos.xy + 5.588238 * p.atest;");
+        line(o, "    if (_ac <= fract(52.9829189 * fract(dot(_aq, float2(0.06711056, 0.00583715))))) discard_fragment();");
+        line(o, "} else");
+    }
     line(o, "if (!bl_cmp(p.alpha_func, oc0.w, p.alpha_ref)) discard_fragment();");
     line(o, "float _fog = 1.0;");
     line(o, "if (p.fog_mode != 0) {");
@@ -1529,7 +1571,13 @@ char *d3d_shader_msl(const uint32_t *code, const struct d3d_shader_variant *v, c
         int tess = v && v->tess && v->smooth_normal && g.info.input_mask;
         int motion = v && v->motion && !tess;
         int strand = v && v->strand && !tess && !motion;
-        const char *strand_args = strand ? ",\n                       uint _vid [[vertex_id]], device float4 *bl_hc [[buffer(24)]]" : "";
+        int capture = v && v->capture && !tess && !motion && !strand;
+        int sway = v && v->sway && !tess && !motion && !strand && !capture;
+        const char *strand_args = strand ? ",\n                       uint _vid [[vertex_id]], device float4 *bl_hc [[buffer(24)]]"
+                                  : sway ? ",\n                       uint _vid [[vertex_id]], device const float4 *bl_hc [[buffer(24)]]"
+                                  : capture ? ",\n                       uint _vid [[vertex_id]], device float4 *bl_cap [[buffer(24)]],"
+                                              " constant float4 *bl_capm [[buffer(25)]]"
+                                            : "";
         if (tess)
             put(o, "struct BLVSRaw { float4 pos, p2, d0, d1, t0, t1, t2, t3, t4, t5, t6, t7, fog, pts; };\n"
                    "static inline BLVSRaw bl_vs(BLVSIn in, constant float4 *c, constant BLVSParams &p) {\n");
@@ -1539,9 +1587,9 @@ char *d3d_shader_msl(const uint32_t *code, const struct d3d_shader_variant *v, c
                    "                       constant BLVSParams &p [[buffer(21)]], constant float4 *cp [[buffer(26)]]) {\n",
                 g.info.input_mask ? "BLVSIn in [[stage_in]], " : "");
         else
-            put(o, "vertex BLVSOut bl_main(%sconstant float4 *c [[buffer(20)]],\n"
+            put(o, "vertex %s bl_main(%sconstant float4 *c [[buffer(20)]],\n"
                    "                       constant BLVSParams &p [[buffer(21)]]%s) {\n",
-                g.info.input_mask ? "BLVSIn in [[stage_in]], " : "", strand_args);
+                capture ? "void" : "BLVSOut", g.info.input_mask ? "BLVSIn in [[stage_in]], " : "", strand_args);
         o->indent = 1;
         for (int i = 0; i < D3D_SHADER_MAX_INPUTS; i++)
             if (g.info.input_mask & (1u << i)) line(o, "float4 v%d = float4(in.v%d);", i, i);
@@ -1606,6 +1654,12 @@ char *d3d_shader_msl(const uint32_t *code, const struct d3d_shader_variant *v, c
             put(o, "%s", tess_main);
             return o->s;
         }
+        if (capture) {  // nothing drawn
+            line(o, "float4 _cw = float4(dot(bl_capm[0], opos), dot(bl_capm[1], opos), dot(bl_capm[2], opos), dot(bl_capm[3], opos));");
+            line(o, "bl_cap[uint(int(_vid) + int(bl_capm[4].x))] = float4(_cw.xyz / _cw.w, 1.0);");
+            put(o, "}\n");
+            return o->s;
+        }
         line(o, "BLVSOut out;");
         line(o, "out.bln = _p2 - _p1; out.bln.y *= p.clip_y;");
         // D3D9 samples pixel centers at integer window coordinates, Metal at +0.5.
@@ -1614,6 +1668,7 @@ char *d3d_shader_msl(const uint32_t *code, const struct d3d_shader_variant *v, c
         line(o, "out.pos.xy += float2(p.inv_viewport.x, -p.inv_viewport.y) * opos.w;");
         line(o, "out.bls = 0;");
         line(o, "out.psize = opts.x;");
+        if (sway) line(o, "out.pos += bl_hc[0] * ((device const float *)(bl_hc + 1))[_vid];");
         if (strand) {
             line(o, "bl_hc[_vid * 2] = out.pos; bl_hc[_vid * 2 + 1] = out.bln;");
             line(o, "out.psize = 1.0; out.bls = float4(float(_vid), 0.0, 0.0, 0.0);");
@@ -1642,6 +1697,10 @@ char *d3d_shader_msl(const uint32_t *code, const struct d3d_shader_variant *v, c
         if (albedo) put(o, "    float4 c2 [[color(2)]];\n");
         int surface = v && v->surface && !(g.info.color_outputs & 8);
         if (surface) put(o, "    float4 c3 [[color(3)]];\n");
+        int disp_alpha = !(surface && v->surface >= 2) && v && v->disp_alpha && (g.info.color_outputs & 1);
+        if ((surface && v->surface >= 2) || disp_alpha) put(o, "    float4 c4 [[color(4)]];\n");
+        int reactive = v && v->reactive && (g.info.color_outputs & 1);
+        if (reactive) put(o, "    float4 c5 [[color(5)]];\n");
         if (g.info.writes_depth) put(o, "    float depth [[depth(any)]];\n");
         put(o, "};\n");
         put(o, "fragment BLPSOut bl_main(BLPSIn in [[stage_in]], constant float4 *c [[buffer(0)]],\n"
@@ -1730,7 +1789,7 @@ char *d3d_shader_msl(const uint32_t *code, const struct d3d_shader_variant *v, c
         if (detail && skin && g.base_coord[0]) ps_detail(o, g.base_coord, v->hair);
         if (surface) ps_surface(o, g.alb_stage >= 0 ? g.alb_coord : NULL, g.alb_stage, v->lightmap && v->rebake);
         if (v && v->rain && (g.info.color_outputs & 1)) ps_rain_light(o);
-        ps_alpha_and_fog(o);
+        ps_alpha_and_fog(o, v);
         if (v && v->strand) ps_strand(o);
         if (v && v->dither) {
             line(o, "const float _bd[16] = {0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0};");
@@ -1753,18 +1812,26 @@ char *d3d_shader_msl(const uint32_t *code, const struct d3d_shader_variant *v, c
         else if (info && v->skin) line(o, v->skin == 3 ? "out.c1 = float4(0.0, 0.0, 0.0, -3.0);" : "out.c1 = float4(0.0, 0.0, 0.0, -2.0);");
         else if (info && g.env) line(o, "out.c1 = float4(_d * _fog, (_w.x + _w.y + _w.z) * _fog / 3.0);");
         else if (info) line(o, "out.c1 = float4(0.0, 0.0, 0.0, p.gloss * _fog);");
-        if (albedo && g.alb_stage >= 0)
-            line(o, "out.c2 = float4(tex%d.sample(smp%d, (%s).xy).rgb, %s);", g.alb_stage, g.alb_stage, g.alb_coord,
-                 v->albedo == 2 ? "p.tag" : v->albedo == 3 ? "0.8" : "1.0");
+        if (albedo && g.alb_stage >= 0) {
+            line(o, "float4 _ab = tex%d.sample(smp%d, (%s).xy);", g.alb_stage, g.alb_stage, g.alb_coord);
+            line(o, v->albedo == 4 ? "out.c2 = float4(_ab.rgb, %s);" : "out.c2 = float4(_ab.rgb, bl_glow_tag(%s, _ab.a, p.glow, %s));",
+                 v->albedo == 2 ? "p.tag" : v->albedo == 3 ? "0.8" : v->albedo == 4 ? "saturate(oc0.w)" : "1.0",
+                 v->albedo == 3 ? "true" : "false");
+        }
         else if (albedo)
-            line(o, "out.c2 = float4(0.5, 0.5, 0.5, %s);", v->albedo == 2 ? "p.tag" : v->albedo == 3 ? "0.8" : "1.0");
+            line(o, "out.c2 = float4(0.5, 0.5, 0.5, %s);",
+                 v->albedo == 2 ? "p.tag" : v->albedo == 3 ? "0.8" : v->albedo == 4 ? "saturate(oc0.w)" : "1.0");
         // The material's take on the rain (p.wet) rides on the roughness, 3 apart, which is
         // in 16 steps with 16 of the cracks' depth below them (-1 and the cracks when
         // unknown; metal_render.m surf_class).
         if (surface) {
             line(o, "float _pbrq = _pbo.w < 0.0 ? -1.0 : floor(saturate(_pbo.w) * 15.0 + 0.5) / 16.0;");
             line(o, "out.c3 = float4(_pbo.xyz, _pbrq + floor(_pbdip * 15.0 + 0.5) / 256.0 + 3.0 * p.wet);");
+            if (v->surface == 2) line(o, "out.c4 = float4(_pbn, 0.0);");
+            if (v->surface == 3) line(o, "out.c4 = float4(0.0);");
         }
+        if (disp_alpha) line(o, "out.c4 = float4(0.0, 0.0, 0.0, saturate(oc0.w));");
+        if (reactive) line(o, "%s", reactive_out(v->reactive));
         if (g.info.writes_depth) line(o, "out.depth = odepth;");
         line(o, "return out;");
         put(o, "}\n");
@@ -1842,14 +1909,25 @@ uint32_t d3d_ff_ps_samplers(const struct d3d_ff_ps *k)
     return mask;
 }
 
+static const char *reactive_out(int r)
+{
+    switch (r) {
+    case 2: return "out.c5 = float4(saturate(oc0.w));";
+    case 3: return "out.c5 = float4(saturate(max(oc0.x, max(oc0.y, oc0.z))));";
+    case 4: return "out.c5 = float4(saturate(max(oc0.x, max(oc0.y, oc0.z)) * oc0.w));";
+    default: return "out.c5 = float4(0.0);";
+    }
+}
+
 char *d3d_ff_ps_msl(const struct d3d_ff_ps *k, const struct d3d_shader_variant *v, char *err, int errlen)
 {
     struct out out = {0}, *o = &out;
     put(o, "%s", header);
     int info = v && v->reflection_info;
     int albedo = v && v->albedo;
-    put(o, "struct BLPSOut { float4 c0 [[color(0)]];%s%s };\n", info ? " float4 c1 [[color(1)]];" : "",
-        albedo ? " float4 c2 [[color(2)]];" : "");
+    int reactive = v && v->reactive;
+    put(o, "struct BLPSOut { float4 c0 [[color(0)]];%s%s%s };\n", info ? " float4 c1 [[color(1)]];" : "",
+        albedo ? " float4 c2 [[color(2)]];" : "", reactive ? " float4 c5 [[color(5)]];" : "");
     put(o, "fragment BLPSOut bl_main(BLPSIn in [[stage_in]], constant float4 *c [[buffer(0)]],\n"
            "                         constant BLPSParams &p [[buffer(1)]]");
     uint32_t samplers = d3d_ff_ps_samplers(k);
@@ -1873,7 +1951,7 @@ char *d3d_ff_ps_msl(const struct d3d_ff_ps *k, const struct d3d_shader_variant *
             else if (proj == 4) snprintf(coord, sizeof coord, "(in.t%d / in.t%d.w)", tc, tc);
             else snprintf(coord, sizeof coord, "in.t%d", tc);
             line(o, "tex = tex%d.sample(smp%d, %s.%s);", i, i, coord, kind == D3D_TEX_2D ? "xy" : "xyz");
-            if (i == 0 && kind == D3D_TEX_2D) snprintf(alb, sizeof alb, "tex0.sample(smp0, %s.xy).rgb", coord);
+            if (i == 0 && kind == D3D_TEX_2D) snprintf(alb, sizeof alb, "tex0.sample(smp0, %s.xy)", coord);
         }
         char a[3][80], rgb[400], alpha[400];
         for (int j = 0; j < 3; j++) ff_arg(k->colorarg[i][j], 0, a[j], sizeof a[j]);
@@ -1901,14 +1979,18 @@ char *d3d_ff_ps_msl(const struct d3d_ff_ps *k, const struct d3d_shader_variant *
     if (getenv("BL_FF_HIGHLIGHT")) line(o, "cur.xyz = float3(1.0, 0.0, 1.0);");  // debugging: show these draws
     line(o, "float4 oc0 = cur;");
     if (v && v->rain) ps_rain_light(o);
-    ps_alpha_and_fog(o);
+    ps_alpha_and_fog(o, v);
     if (v && v->shadow_caster) line(o, v->shadow_caster == 2 ? "oc0.w = in.pos.z;" : "oc0.w = 1.0 - in.pos.z;");
     line(o, "BLPSOut out;");
     line(o, "out.c0 = float4(clamp(bl_gain(oc0.xyz, p.out_gain), 0.0, p.out_max), oc0.w);");
     if (info) line(o, v->skin == 3 ? "out.c1 = float4(0.0, 0.0, 0.0, -3.0);" : v->skin ? "out.c1 = float4(0.0, 0.0, 0.0, -2.0);" : "out.c1 = float4(0.0, 0.0, 0.0, p.gloss * _fog);");
-    if (albedo)
-        line(o, "out.c2 = float4(%s, %s);", alb[0] ? alb : "float3(0.5)",
-             v->albedo == 2 ? "0.5" : v->albedo == 3 ? "0.8" : "1.0");
+    if (albedo && alb[0] && v->albedo != 4)
+        line(o, "float4 _ab = %s; out.c2 = float4(_ab.rgb, bl_glow_tag(%s, _ab.a, p.glow, %s));", alb,
+             v->albedo == 2 ? "0.5" : v->albedo == 3 ? "0.8" : "1.0", v->albedo == 3 ? "true" : "false");
+    else if (albedo)
+        line(o, "out.c2 = float4(%s%s, %s);", alb[0] ? alb : "float3(0.5)", alb[0] ? ".rgb" : "",
+             v->albedo == 2 ? "0.5" : v->albedo == 3 ? "0.8" : v->albedo == 4 ? "saturate(oc0.w)" : "1.0");
+    if (reactive) line(o, "%s", reactive_out(v->reactive));
     line(o, "return out;");
     put(o, "}\n");
     return o->s;

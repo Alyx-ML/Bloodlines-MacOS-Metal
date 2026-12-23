@@ -70,6 +70,7 @@ funcv bl_hud_Discipline $
 funcv bl_hud_Ammo $
 funcv bl_engine_SentenceTime $
 funcv bl_engine_PauseState $
+funcv bl_engine_DspProcess $
 funcv bl_vampire_RadioActivate $
 funcv bl_vampire_RadioSilence $
 funcv bl_options_FrameBackground $

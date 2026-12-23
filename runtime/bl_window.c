@@ -518,6 +518,20 @@ uint32_t bl_u32_PostMessageA_c(uint32_t h, uint32_t msg, uint32_t wp, uint32_t l
             return 1;
         }
     }
+    // Full (a long load while a key is held): a message that ends something (a key or button
+    // going up) takes the place of the oldest one that can go, an auto-repeat or a mouse move,
+    // so the game never misses a release and thinks the key is still held.
+    int ends = msg == 0x101 || msg == 0x105 || msg == 0x202 || msg == 0x205 || msg == 0x208;
+    if (qcount == QUEUE_LEN && ends)
+        for (int i = 0; i < qcount; i++) {
+            struct msg *m = &queue[(qhead + i) % QUEUE_LEN];
+            int repeat = (m->message == 0x100 || m->message == 0x104 || m->message == 0x102) &&
+                         (m->lparam >> 30) == 1;  // bit 30 (held before) without bit 31 (going up)
+            if (!repeat && m->message != 0x200) continue;
+            for (int j = i; j < qcount - 1; j++) queue[(qhead + j) % QUEUE_LEN] = queue[(qhead + j + 1) % QUEUE_LEN];
+            qcount--;
+            break;
+        }
     int ok = qcount < QUEUE_LEN;
     if (!ok && bl_input_trace()) fprintf(stderr, "[input] message queue full: %#x dropped\n", msg);
     if (ok) {

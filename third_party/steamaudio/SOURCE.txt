@@ -1,0 +1,2 @@
+Steam Audio 4.8.1 (https://github.com/ValveSoftware/steam-audio, release v4.8.1): the C headers and the macOS
+library, of which only the Apple silicon half is kept. Used for the room echo (runtime/d3d9/traced_audio.c).

@@ -1,0 +1,3 @@
+The parts of https://github.com/wrong-nebula/tinyNeDO (commit 2385370d6476f961567cf9423c065230da8f9ef9) the
+strand hair's movement uses (runtime/d3d9/hair_sim.inc), unchanged: native/metal/shaders/tiny_nedo_v2.metal and
+weights/tiny_nedo_v2_w32.f16.bin, with its LICENSE and NOTICE.

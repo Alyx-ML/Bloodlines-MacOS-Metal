@@ -9,6 +9,8 @@
 #include <string.h>
 #include <pthread.h>
 #include <setjmp.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/mman.h>
 
 #define PTROFS_64BIT 1
@@ -35,12 +37,14 @@ static uint8_t *heap_bump;
 
 _Noreturn void bl_fatal(const char *fmt, ...)
 {
+    char why[512], text[700];
     va_list ap;
     va_start(ap, fmt);
-    fputs("bloodlines runtime: ", stderr);
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
+    vsnprintf(why, sizeof why, fmt, ap);
     va_end(ap);
+    fprintf(stderr, "bloodlines runtime: %s\n", why);
+    snprintf(text, sizeof text, "The game had to stop.\n\n%s", why);
+    bl_show_error(text);
     abort();
 }
 
@@ -66,6 +70,15 @@ void bl_crash_install(void);
 void bl_vm_init(void)
 {
     bl_crash_install();
+    // A write to a closed pipe (the log piped to a reader that has gone) fails; it does not
+    // end the game without a word.
+    signal(SIGPIPE, SIG_IGN);
+    // Room for the game's open files and folder searches: the default limit is 256.
+    struct rlimit rl;
+    if (!getrlimit(RLIMIT_NOFILE, &rl) && rl.rlim_cur < 4096) {
+        rl.rlim_cur = rl.rlim_max < 4096 ? rl.rlim_max : 4096;
+        setrlimit(RLIMIT_NOFILE, &rl);
+    }
     uint64_t lo, hi;
     main_image_range(&lo, &hi);
     bl_ptrofs = (lo - LOW_GUARD) & ~(uint64_t)0xFFFF;
@@ -352,6 +365,7 @@ uint32_t bl_call_guest(void *vcpu, uint32_t fn, enum bl_callconv conv, uint32_t 
 {
     _cpu *cpu = vcpu;
     if (fn == 0) bl_fatal("call to guest address 0");
+    uint32_t base = esp;
     for (int i = nargs - 1; i >= 0; i--) {
         esp -= 4;
         *(uint32_t *)bl_g2h(esp) = args[i];
@@ -359,6 +373,9 @@ uint32_t bl_call_guest(void *vcpu, uint32_t fn, enum bl_callconv conv, uint32_t 
     uint32_t expect = conv == BL_CDECL ? esp : esp + 4 * nargs;
     if (conv == BL_THISCALL) ecx = this_ptr;
     eax = fn;
+    // Calls that will not come back: a C++ catch went on past them (below), and the guest
+    // stack has since been taken back above where they began.
+    while (ninvocations && invocations[ninvocations - 1].expect <= base) ninvocations--;
     if (ninvocations == MAX_INVOCATIONS) bl_fatal("guest calls nested too deeply");
     struct invocation *self = &invocations[ninvocations++];
     self->expect = expect;
