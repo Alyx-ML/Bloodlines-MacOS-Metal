@@ -516,6 +516,8 @@ static void button(int b, int down, uint32_t lp)
     if (b < 3) {
         mouse_buttons = down ? mouse_buttons | (int)flag[b] : mouse_buttons & ~(int)flag[b];
         bl_u32_PostMessageA_c(game_hwnd, msg[b][down], mouse_wparam(), lp);
+        // The game takes a button as let go only at the mouse move Windows sends after a button-up.
+        if (!down) bl_u32_PostMessageA_c(game_hwnd, WM_MOUSEMOVE, mouse_wparam(), lp);
     }
 }
 
